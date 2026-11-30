@@ -17,8 +17,8 @@ const kinds = {
 for (const [name, kind] of Object.entries(kinds)) assert.equal(fileKind(name), kind, name);
 assert.equal(fileKind('build', true), 'folder', 'a folder by its flag');
 assert.equal(KINDS.length, 13);
-// Each icon: a 12 x 12 grid of crisp cells in the teal family only, different from every other icon.
-const TEAL = new Set(['#051214', '#0e5c60', '#28c4b8', '#78ffe2', '#e6fffa']);
+// Each icon: a 12 x 12 grid of crisp cells in the Liquid Glass palette only, different from every other icon.
+const TEAL = new Set(['#0a0614', '#482680', '#9a52f8', '#c084fc', '#f5e8ff']);
 const seen = new Set();
 for (const k of KINDS) {
   const svg = icon(k);

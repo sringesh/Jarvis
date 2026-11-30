@@ -7,12 +7,13 @@
   const R = window.Jarvis;
   if (!R || typeof document === 'undefined') return;
 
-  // ---------------------------------------------------------------- look
+  // ---------------------------------------------------------------- look (Liquid Glass)
   const P = 4, MONO = '"Martian Mono", "Jarvis Arabic", ui-monospace, monospace', DOTO = '"Doto", "Martian Mono", "Jarvis Arabic", ui-monospace, monospace';
-  const ACC = '#78ffe2', HOT = '#e6fffa', MID = '#28c4b8', DEEP = '#0e5c60', EDGE = 'rgba(3,39,34,0.6)';
-  const GLASS = 'rgba(6,22,24,0.94)', TEXT = '#dcfff6', DIM = '#8ab8b0', INKDARK = '#032722';
-  const TONES = { accent: ACC, teal: '#78ffe2', amber: '#ffcf5c', coral: '#ff8a7a', lilac: '#b9a4ff', sky: '#7cc8ff', lime: '#b6f36b', red: '#ff6b6b', white: '#e8fffa' };
-  const LED = ['#051214', '#0e5c60', '#28c4b8', '#78ffe2', '#e6fffa'];
+  const SANS = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif';
+  const ACC = '#b27bff', HOT = '#f7efff', MID = '#7c5cff', DEEP = '#241845', EDGE = 'rgba(16,8,34,0.65)';
+  const GLASS = 'rgba(14,11,26,0.88)', TEXT = '#f4f0ff', DIM = '#a59ac4', INKDARK = '#1a0b30';
+  const TONES = { accent: ACC, teal: '#78ffe2', amber: '#ffcf5c', coral: '#ff7eb6', lilac: '#c4a4ff', sky: '#7cc8ff', lime: '#b6f36b', red: '#ff6b8b', white: '#f7f3ff' };
+  const LED = ['#0a0614', '#482680', '#9a52f8', '#e07eff', '#ffe0f8'];
   const B4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
   const tone = (t) => TONES[t] || ACC;
   const now = () => performance.now() / 1000;
@@ -235,13 +236,22 @@
     base.save(); base.lineJoin = 'round'; base.lineWidth = 2.5; base.strokeStyle = EDGE; base.stroke(body); base.beginPath(); base.arc(pts[k][0], pts[k][1], ol.hw[k] + 1.2, 0, Math.PI * 2); base.fillStyle = EDGE; base.fill(); base.restore();
     lit.save(); lit.fillStyle = c; lit.fill(body); lit.beginPath(); lit.arc(pts[k][0], pts[k][1], ol.hw[k], 0, Math.PI * 2); lit.arc(pts[0][0], pts[0][1], ol.hw[0], 0, Math.PI * 2); lit.fill(); lit.restore();
   }
-  // Our chrome for cards and chips: stepped corners, dark glass, an accent edge, a glint along the top.
+  // Dark Liquid Glass chrome for cards and chips: smooth rounded corners, translucent plum-obsidian glass, violet rim & specular top bevel.
   function chrome(c, x, y, w, h, o = {}) {
-    const path = steppedPath(x, y, w, h, o.corner ?? 2 * P), edge = o.edge || ACC;
+    const rad = clamp(Math.min(w, h) * 0.14, 6, o.radius ?? 16);
+    const path = new Path2D();
+    path.roundRect(x, y, w, h, rad);
+    const edge = o.edge || ACC;
     c.save();
-    c.fillStyle = o.fill || GLASS; c.shadowColor = 'rgba(0,0,0,0.35)'; c.shadowBlur = 14; c.shadowOffsetY = 4; c.fill(path);
-    c.shadowColor = rgba(edge, 0.7); c.shadowBlur = 8; c.shadowOffsetY = 0; c.strokeStyle = edge; c.lineWidth = 1.5; c.globalAlpha *= 0.9; c.stroke(path);
-    c.globalAlpha *= 0.6; c.shadowBlur = 0; c.strokeStyle = '#ffffff'; c.lineWidth = 1; c.beginPath(); c.moveTo(x + 3 * P, y + 1.5); c.lineTo(x + Math.min(w * 0.45, 90), y + 1.5); c.stroke();
+    const gr = c.createLinearGradient(x, y, x, y + h);
+    gr.addColorStop(0, o.fill || 'rgba(26, 20, 48, 0.88)');
+    gr.addColorStop(1, o.fill || 'rgba(11, 8, 22, 0.92)');
+    c.fillStyle = gr; c.shadowColor = 'rgba(4,2,14,0.52)'; c.shadowBlur = 20; c.shadowOffsetY = 6; c.fill(path);
+    c.shadowColor = rgba(edge, 0.5); c.shadowBlur = 10; c.shadowOffsetY = 0; c.strokeStyle = rgba(edge, 0.6); c.lineWidth = 1.25; c.stroke(path);
+    if (w > 28) {
+      c.shadowBlur = 0; c.strokeStyle = 'rgba(255,255,255,0.22)'; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(x + rad, y + 1); c.lineTo(x + w - rad, y + 1); c.stroke();
+    }
     c.restore();
   }
   // Words typing themselves in; the last couple land white.

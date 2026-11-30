@@ -1,6 +1,6 @@
-// The chosen sidekick: the LED matrix dither blob, without the drips, with the agent layer on top.
+// The chosen sidekick: volumetric Liquid Glass particle orb (or character look), with the agent layer on top.
 Jarvis.register(Jarvis.ditherKit({
   id: 'sidekick', label: 'Sidekick', matrix: true, pixel: 1.3, glow: 0.55, speed: 80,
-  pal: [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]],
+  pal: [[10, 6, 20], [72, 38, 128], [154, 82, 248], [224, 126, 255], [255, 224, 248]],
   plugin: (kit) => Jarvis.agentPlugin?.(kit) ?? null,
 }));

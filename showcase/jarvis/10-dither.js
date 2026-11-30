@@ -84,6 +84,23 @@
       let dx0 = 0, dy0 = 0, dx1 = -1, dy1 = -1, pd = null, rect = null, ready = false;
       const spring = (p, tx, ty, k, c, dt) => { p.vx += ((tx - p.x) * k - p.vx * c) * dt; p.vy += ((ty - p.y) * k - p.vy * c) * dt; p.x += p.vx * dt; p.y += p.vy * dt; };
 
+      // Allocates/frees offscreen LED bitmaps lazily: saves full-screen ImageData RAM while hidden or in vector orb mode.
+      const ensureBuf = () => {
+        if (img && off.width === IW && off.height === IH) return;
+        off.width = Math.max(1, IW); off.height = Math.max(1, IH);
+        img = octx.createImageData(Math.max(1, IW), Math.max(1, IH));
+        u32 = new Uint32Array(img.data.buffer); pd = null;
+        if (bloom) { bloom.width = Math.max(1, Math.ceil(gw / 4)); bloom.height = Math.max(1, Math.ceil(gh / 4)); }
+      };
+      const freeBuf = () => {
+        img = null; d = null; u32 = null; pd = null;
+        if (off.width > 1 || off.height > 1) { off.width = off.height = 1; }
+        if (bloom && (bloom.width > 1 || bloom.height > 1)) { bloom.width = bloom.height = 1; }
+      };
+      const vectorDrawer = () => drawn(look);
+      const isVectorOrb = () => !!vectorDrawer()?.renderCanvas;
+      let lastMx = env.mouse?.x ?? m.x, lastMy = env.mouse?.y ?? m.y, cursorIdle = 0;
+
       // Writes one logical pixel; in matrix mode it becomes a 3x3 dot with a one-subpixel gap.
       const setPx = (gx, gy, c, a = 255, solid = false) => {
         if (gx < 0 || gy < 0 || gx >= gw || gy >= gh) return;
@@ -324,7 +341,7 @@
         return true;
       };
       const vanish = (variant, instant = false) => {
-        if (instant) { Object.assign(pres, { state: 'hidden', u: 1 }); act = null; pending = null; parts.length = 0; m.dragging = false; return true; }
+        if (instant) { Object.assign(pres, { state: 'hidden', u: 1 }); act = null; pending = null; parts.length = 0; m.dragging = false; freeBuf(); return true; }
         if (pres.state === 'hidden' || pres.state === 'out') return false;
         const v = PRES[variant] ? variant : 'materialize';
         Object.assign(pres, { state: 'out', u: 0, v, tx: m.x, ty: m.y, landed: false, launched: false, crouched: false });
@@ -380,7 +397,7 @@
             p.state = 'shown'; m.y = p.ty; m.x = p.tx; m.vx = m.vy = 0; m.ang = 0; m.mode = 'rest'; m.rest = 1.5;
             if (p.v !== 'drop') sq.kick(p.v === 'crt' ? 5 : 10);
             nextAct = rand(4, 7);
-          } else { p.state = 'hidden'; parts.length = 0; }
+          } else { p.state = 'hidden'; parts.length = 0; freeBuf(); }
         }
       };
       // Blink: its screen switches off, mid() runs while nothing is drawn (it is moved somewhere else) and it switches
@@ -592,7 +609,7 @@
         ghost: () => !!plug?.ghost?.(),
         morph,
         get look() { return look; },
-        setLook(l) { look = pickLook(l); jst.spin = 0; jst.tail = null; },
+        setLook(l) { look = pickLook(l); jst.spin = 0; jst.tail = null; jst.swarmLevel = 0; jst.tarsWalk = 0; cursorIdle = 0; if (isVectorOrb()) freeBuf(); },
         resize(env) {
           lastEnv = env;
           const S = Jarvis.unit(env);
@@ -600,8 +617,8 @@
           P = K > 1 ? K * Math.max(1, Math.round(base / K)) : Math.max(o.pixel < 1 ? 2 : 3, Math.round(base));
           gw = Math.ceil(env.w / P); gh = Math.ceil(env.h / P);
           IW = gw * K; IH = gh * K;
-          off.width = IW; off.height = IH; img = octx.createImageData(IW, IH); u32 = new Uint32Array(img.data.buffer); pd = null;
-          if (bloom) { bloom.width = Math.ceil(gw / 4); bloom.height = Math.ceil(gh / 4); }
+          // Lazy bitmap allocation: vector orb & hidden overlays use 0 bytes of offscreen ImageData RAM.
+          freeBuf();
           R = form === 'cursor' ? 26 : clamp(S * 0.15, 28, 140) * (form === 'small' ? 0.5 : 1); m.radius = R * (o.ears || o.antenna ? 1.35 : 1.25);
         },
         boop() { sq.kick(11); S('boop'); if (ant) ant.forEach((p, i) => { p.vx += rand(-1, 1) * 260 * i; }); if (!forced) startAct('hype', true); },
@@ -611,6 +628,11 @@
         update(dt, env) {
           t += dt; jst.dt = dt;
           EW = env.w; EH = env.h;
+          const mxNow = env.mouse?.x, myNow = env.mouse?.y;
+          if (mxNow != null && myNow != null) {
+            if (Math.hypot(mxNow - lastMx, myNow - lastMy) > 6) { lastMx = mxNow; lastMy = myNow; cursorIdle = 0; }
+            else cursorIdle = Math.min(30, cursorIdle + dt);
+          }
           if (pres.state === 'hidden') { blinkCut(); plug?.update?.(dt, env); return; }
           const performing = pres.state === 'in' || pres.state === 'out';
           // Popping up beside the cursor: the agent layer keeps it moving with the cursor during the entrance.
@@ -721,6 +743,21 @@
         // light up frame after frame, and draw() slides the finished layer the rest of the way. Drawing it at the
         // exact spot instead re-picks the dots every frame, which reads as shimmer.
         prepare(env) {
+          if (pres.state === 'hidden' || m.native) { ready = false; rect = null; return null; }
+          if (isVectorOrb()) {
+            const bx = m.x + ox, by = m.y + oy, span = Math.max(72, R * (look === 'chitti' ? 2.85 : 2.25) + P * 8);
+            const crt = crtXform(), mx = morphXform();
+            const scaleSpan = crt || mx ? span * 1.45 : span;
+            let x0 = Math.floor(bx - scaleSpan), y0 = Math.floor(by - scaleSpan);
+            let x1 = Math.ceil(bx + scaleSpan), y1 = Math.ceil(by + scaleSpan);
+            const ext = env.transparent ? plug?.extent?.() : null;
+            if (ext) { x0 = Math.min(x0, Math.floor(ext[0]) - 20); y0 = Math.min(y0, Math.floor(ext[1]) - 20); x1 = Math.max(x1, Math.ceil(ext[2]) + 20); y1 = Math.max(y1, Math.ceil(ext[3]) + 20); }
+            if (!env.transparent || plug?.wide?.()) { x0 = 0; y0 = 0; x1 = env.w; y1 = env.h; }
+            else { x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(env.w, x1); y1 = Math.min(env.h, y1); }
+            rect = [x0, y0, x1, y1];
+            ready = true;
+            return { x0, y0, x1, y1, sig: NaN };
+          }
           const sn = glideSnap();
           if (!sn) { tox = toy = 0; return this.paint(env); }
           tox = sn.cx; toy = sn.cy;
@@ -733,7 +770,9 @@
         paint(env) {
           ready = false; rect = null;
           // Drawn natively while it follows (m.native): nothing here until the page takes it back.
-          if (!img || pres.state === 'hidden' || m.native) return null;
+          if (pres.state === 'hidden' || m.native) return null;
+          if (!isVectorOrb()) ensureBuf();
+          if (!img) return null;
           d = img.data; clear = !!env.transparent;
           dx0 = gw; dy0 = gh; dx1 = -1; dy1 = -1;
           const performing = pres.state === 'in' || pres.state === 'out';
@@ -884,6 +923,60 @@
           // Reset even when there was nothing to show, or callers that only call draw() never paint again.
           const had = ready; ready = false;
           if (!had || !rect) return;
+          if (isVectorOrb()) {
+            const bx = m.x + ox, by = m.y + oy;
+            const A = act?.name;
+            const aim = look === 'chitti' && cursorIdle > 1.1 ? clamp((cursorIdle - 1.1) * 1.8, 0, 1) : 0;
+            const swarmCycle = look === 'chitti' && cursorIdle > 3.2 ? ((cursorIdle - 3.2) % 9 < 4.5 ? 1 : 0) : 0;
+            const dtNow = Math.min(0.05, Math.max(0.004, t - (jst._lastT ?? (t - 0.016))));
+            jst._lastT = t;
+            Object.assign(jst, {
+              t, dt: dtNow, mode: pose?.mode ?? null, heard: pose?.heard, voice: window.Jarvis.voiceOut?.playing() ? window.Jarvis.voiceOut.level() : null, act: A ?? null, actA: act?.a ?? 0,
+              open: face.open, look: [face.lookX, face.lookY], speed: m.speed, vx: m.vx, sq: sq.x,
+              mx: (env.mouse?.x ?? bx + 120) - bx, my: (env.mouse?.y ?? by - 20) - by, aim, swarm: swarmCycle,
+              wide: face.wide, dizzy: face.dizzy, happy: face.happy, sleepy: Math.max(env.sleepy ?? 0, face.sleepy ?? 0),
+              mouth: pose?.mouth ?? (act && { wave: null, hype: 'shout', remind: 'o', upset: 'frown', motivate: 'grin' }[A]),
+              brow: pose ? pose.brow : A === 'upset' ? 'angry' : A === 'motivate' ? 'determined' : A === 'remind' ? 'raised' : null,
+              rest: pose?.rest ?? null, feel: pose?.feel ?? null,
+            });
+            if (!env.transparent) {
+              ctx.fillStyle = `rgb(${PAL[0].join(',')})`;
+              ctx.fillRect(0, 0, env.w, env.h);
+            }
+            const crt = crtXform(), mx = morphXform();
+            const performing = pres.state === 'in' || pres.state === 'out';
+            let alpha = 1;
+            if (performing && pres.v === 'materialize') alpha = pres.state === 'in' ? clamp(pres.u * 1.4, 0, 1) : clamp(1 - pres.u * 1.3, 0, 1);
+            ctx.save();
+            ctx.globalAlpha *= alpha;
+            if (crt) { ctx.translate(bx, by); ctx.scale(Math.max(crt.sx, 0.0001), crt.sy); ctx.translate(-bx, -by); }
+            else if (mx) { ctx.translate(bx, by - mx.lift); ctx.rotate(mx.rot); ctx.scale(Math.max(mx.sx, 0.0001), Math.max(mx.sy, 0.0001)); ctx.translate(-bx, -by); }
+            if (!crt || crt.sx > 0.01) {
+              (vectorDrawer() || Jarvis.jarvis).renderCanvas(ctx, bx, by, R, jst, {
+                form, reduced: !!env.reduced, noShadow: !env.transparent && env.w < 160,
+                hx: bx - AX * P, hy: by - AY * P,
+              });
+            }
+            for (const q of parts) {
+              const lvl = clamp(q.lvl, 1, L);
+              ctx.fillStyle = `rgb(${PAL[lvl].join(',')})`;
+              ctx.globalAlpha = clamp(q.life, 0, 1) * alpha;
+              ctx.beginPath(); ctx.arc(q.x, q.y, q.size ? 2.4 : 1.5, 0, Math.PI * 2); ctx.fill();
+            }
+            if (act && act.a > 0.18 && act.a < act.dur - 0.15 && !plug?.calm?.()) {
+              const icon = { wave: 'heart', hype: 'bolt', remind: act.a % 1.2 < 0.6 ? 'excl' : 'clock', upset: 'anger', motivate: 'flame' }[A];
+              const side = A === 'remind' && hands[0].x > hands[1].x - R ? -1 : 1;
+              const sf = env.safe ?? {}, top = (sf.top ?? 0) + R * 0.9;
+              const rx = clamp(bx + side * R * 0.95, (sf.left ?? 0) + R * 0.4, env.w - (sf.right ?? 0) - R * 0.4);
+              const ry = Math.max(top, by - R * 1.25 - Math.abs(Math.sin(act.a * 6)) * 3);
+              Jarvis.jarvis?.readoutCanvas?.(ctx, rx, ry, icon, act.a, act.dur, form === 'small');
+            }
+            ctx.restore();
+            const sn = glideSnap();
+            if (sn) shiftAll(sn.dx, sn.dy);
+            try { plug?.over?.(ctx, env); } catch (e) { console.error('over', e); } finally { if (sn) shiftAll(-sn.dx, -sn.dy); }
+            return;
+          }
           const bx = m.x + ox, by = m.y + oy;
           const [cx0, cy0, cx1, cy1] = rect;
           const sx = cx0 * K, sy = cy0 * K, sw = (cx1 - cx0) * K, sh = (cy1 - cy0) * K;
@@ -957,8 +1050,8 @@
   });
 
   Jarvis.register(Jarvis.ditherKit({
-    id: 'dither', label: 'Dither blob', bg: '#0f380f',
-    pal: [[15, 56, 15], [48, 98, 48], [139, 172, 15], [155, 188, 15]],
-    grid: 'rgba(15,56,15,0.18)',
+    id: 'dither', label: 'Liquid Glass', bg: '#0c0918',
+    pal: [[10, 6, 20], [72, 38, 128], [154, 82, 248], [224, 126, 255], [255, 224, 248]],
+    grid: null,
   }));
 })();

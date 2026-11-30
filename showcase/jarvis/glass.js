@@ -1,12 +1,13 @@
-// The card look shared by the Sidekick's own UI (bubbles, the thinking tag, task tags, the step list): the same
-// stepped corners, dark glass, teal edge, glint and Martian Mono as the drawings' cards (ink.js) and the reminders.
+// The Liquid Glass card look shared by the Sidekick's own UI (bubbles, thinking tag, task tags, step list): smooth
+// rounded glass corners, frosted obsidian plum fill, violet-lavender rim light, top specular glint, and crisp type.
 (() => {
   const R = window.Jarvis;
   if (!R || typeof document === 'undefined') return;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const ACC = '#78ffe2', HOT = '#e6fffa', MID = '#28c4b8', DEEP = '#0e5c60', EDGE = 'rgba(3,39,34,0.6)';
-  const GLASS = 'rgba(6,22,24,0.94)', TEXT = '#dcfff6', DIM = '#8ab8b0', CORAL = '#ff8a7a', NOTE = '#e9a196';
+  const ACC = '#b27bff', HOT = '#f6edff', MID = '#7c5cff', DEEP = '#241845', EDGE = 'rgba(255,255,255,0.28)';
+  const GLASS = 'rgba(20,18,34,0.58)', TEXT = '#f4f0ff', DIM = '#b4acd0', CORAL = '#ff7eb6', NOTE = '#ff9ec7';
   const MONO = '"Martian Mono", "Jarvis Arabic", ui-monospace, monospace';
+  const SANS = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif';
   const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   const rgba = (h, a) => `rgba(${hex(h).join(',')},${a})`;
 
@@ -35,13 +36,32 @@
   }
   const steppedPath = (x, y, w, h, c, tail) => { const p = new Path2D(); stepped(x, y, w, h, c, tail).forEach((q, i) => (i ? p.lineTo(q[0], q[1]) : p.moveTo(q[0], q[1]))); p.closePath(); return p; };
 
-  // Dark glass with a soft shadow, the accent edge with its glow, and a glint along the top.
+  // Smooth continuous rounded glass path (retaining steppedPath export for caller compatibility).
+  function glassPath(x, y, w, h, r = 14) {
+    const p = new Path2D();
+    p.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2));
+    return p;
+  }
+
+  let opacity = 0.56;
+  const setOpacity = (v) => { opacity = clamp(0.14 + Number(v || 0) * 0.72, 0.16, 0.86); };
+
+  // Clear frosted Apple Liquid Glass with subtle neutral refraction, specular bevel glint, and crisp edge rim.
   function chrome(c, x, y, w, h, o = {}) {
-    const path = o.path || steppedPath(x, y, w, h, o.corner ?? 8, o.tail), edge = o.edge || ACC;
+    const rad = clamp(Math.min(w, h) * 0.28, 4, o.radius ?? 14);
+    const path = o.path || glassPath(x, y, w, h, rad), hasEdge = !!o.edge;
     c.save();
-    c.fillStyle = GLASS; c.shadowColor = 'rgba(0,0,0,0.35)'; c.shadowBlur = 14; c.shadowOffsetY = 4; c.fill(path);
-    c.shadowColor = rgba(edge, 0.7); c.shadowBlur = 8; c.shadowOffsetY = 0; c.strokeStyle = edge; c.lineWidth = 1.5; c.globalAlpha *= 0.9; c.stroke(path);
-    if (o.glint !== false && w > 24) { c.globalAlpha *= 0.6; c.shadowBlur = 0; c.strokeStyle = '#ffffff'; c.lineWidth = 1; c.beginPath(); c.moveTo(x + 12, y + 1.5); c.lineTo(x + Math.min(w * 0.45, 90), y + 1.5); c.stroke(); }
+    const gr = c.createLinearGradient(x, y, x, y + h);
+    gr.addColorStop(0, `rgba(28, 32, 42, ${Math.max(0.14, opacity * 0.92)})`);
+    gr.addColorStop(0.52, `rgba(14, 16, 22, ${opacity})`);
+    gr.addColorStop(1, `rgba(10, 12, 18, ${Math.min(0.90, opacity * 1.12)})`);
+    c.fillStyle = gr; c.shadowColor = 'rgba(0,0,0,0.42)'; c.shadowBlur = 20; c.shadowOffsetY = 6; c.fill(path);
+    c.shadowColor = hasEdge ? rgba(o.edge, 0.42) : 'rgba(255,255,255,0.22)'; c.shadowBlur = 8; c.shadowOffsetY = 0;
+    c.strokeStyle = hasEdge ? rgba(o.edge, 0.56) : 'rgba(255,255,255,0.34)'; c.lineWidth = 1.15; c.stroke(path);
+    if (o.glint !== false && w > 28) {
+      c.shadowBlur = 0; c.strokeStyle = 'rgba(255,255,255,0.40)'; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(x + rad, y + 1); c.lineTo(x + w - rad, y + 1); c.stroke();
+    }
     c.restore();
   }
 
@@ -102,27 +122,34 @@
 
   // A pixel button like the drawings' chips (ink.js): filled is teal with dark ink, otherwise dark glass with a teal
   // edge and light ink. focus adds a bright ring, so the keyboard's choice shows; down presses it into its shadow.
-  const CHIP_F = `700 11px ${MONO}`, INK_DARK = '#032722';
+  const CHIP_F = `600 11px ${SANS}`, INK_DARK = '#ffffff';
   const mix = (a, b, k) => `rgb(${hex(a).map((v, i) => Math.round(v + (hex(b)[i] - v) * k)).join(',')})`;
-  const chipW = (label) => Math.round(textW(label, CHIP_F) + 22);
+  const chipW = (label) => Math.round(textW(label, CHIP_F) + 24);
   function chip(c, x, y, w, h, label, o = {}) {
     c.save();
-    if (o.focus) { c.strokeStyle = HOT; c.lineWidth = 2; c.stroke(steppedPath(x - 3.5, y - 3.5, w + 7, h + 9, 6)); }
-    if (o.down) c.translate(0, 2);
-    c.fillStyle = o.filled ? mix(ACC, '#000000', 0.62) : 'rgba(0,0,0,0.45)'; c.fill(steppedPath(x, y + (o.down ? 1 : 3), w, h, 4));
-    const face = steppedPath(x, y, w, h, 4);
+    if (o.focus) { c.strokeStyle = HOT; c.lineWidth = 2; c.stroke(glassPath(x - 3, y - 3, w + 6, h + 6, h / 2 + 3)); }
+    if (o.down) c.translate(0, 1.5);
+    const face = glassPath(x, y, w, h, h / 2);
     if (o.filled) {
-      c.fillStyle = o.hover ? mix(ACC, '#ffffff', 0.3) : ACC; c.fill(face);
-      c.fillStyle = 'rgba(255,255,255,0.55)'; c.fillRect(x + 4, y + 1, w - 8, 1.5); c.fillStyle = 'rgba(3,39,34,0.25)'; c.fillRect(x + 4, y + h - 2.5, w - 8, 1.5);
+      const fG = c.createLinearGradient(x, y, x, y + h);
+      fG.addColorStop(0, o.hover ? 'rgba(255,255,255,0.34)' : 'rgba(255,255,255,0.24)');
+      fG.addColorStop(0.52, o.hover ? 'rgba(192,132,252,0.34)' : 'rgba(168,85,247,0.26)');
+      fG.addColorStop(1, 'rgba(124,58,237,0.32)');
+      c.shadowColor = 'rgba(255,255,255,0.26)'; c.shadowBlur = 10; c.shadowOffsetY = 2;
+      c.fillStyle = fG; c.fill(face);
+      c.shadowBlur = 0; c.shadowOffsetY = 0;
+      c.strokeStyle = 'rgba(255,255,255,0.58)'; c.lineWidth = 1; c.stroke(face);
     } else {
-      c.fillStyle = GLASS; c.fill(face);
-      if (o.hover) { c.fillStyle = rgba(ACC, 0.16); c.fill(face); }
-      c.strokeStyle = ACC; c.lineWidth = 1.5; c.stroke(face);
+      const g2 = c.createLinearGradient(x, y, x, y + h);
+      g2.addColorStop(0, o.hover ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.14)');
+      g2.addColorStop(1, o.hover ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.04)');
+      c.fillStyle = g2; c.fill(face);
+      c.strokeStyle = o.hover ? 'rgba(255,255,255,0.52)' : 'rgba(255,255,255,0.30)'; c.lineWidth = 1; c.stroke(face);
     }
     c.font = CHIP_F; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = o.filled ? INK_DARK : TEXT;
     c.fillText(String(label ?? ''), x + w / 2, y + h / 2 + 0.5);
     c.restore();
   }
 
-  R.glass = { ACC, HOT, MID, DEEP, EDGE, GLASS, TEXT, DIM, CORAL, NOTE, MONO, rgba, stepped, steppedPath, chrome, textW, typed, wrapRows, ringPts, pen, chip, chipW, CHIP_H: 23 };
+  R.glass = { ACC, HOT, MID, DEEP, EDGE, GLASS, TEXT, DIM, CORAL, NOTE, MONO, SANS, rgba, stepped, steppedPath, glassPath, chrome, textW, typed, wrapRows, ringPts, pen, chip, chipW, setOpacity, CHIP_H: 24 };
 })();

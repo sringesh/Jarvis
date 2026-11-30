@@ -86,6 +86,8 @@ static INK_WAIT: AtomicBool = AtomicBool::new(false);
 static WRITE_CHORD: AtomicU8 = AtomicU8::new(0);
 /// The cursor is over something clickable in an overlay (a card, its buttons): a click there is on Jarvis, not the app below.
 pub(crate) static OVERLAY_HOT: AtomicBool = AtomicBool::new(false);
+/// UI Liquid Glass opacity percentage (5..85; 20 = ultra-clear Apple glass default).
+static GLASS_PCT: AtomicU8 = AtomicU8::new(20);
 
 fn is_overlay(label: &str) -> bool {
     label.starts_with("overlay-")
@@ -769,12 +771,15 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                 // Transparent, so it opens and closes as its own shape (panel.css draws the frame).
                 // No native shadow: macOS works it out from the drawn pixels and would trail the animation.
                 .transparent(true)
-                .shadow(false)
+                .shadow(true)
                 .visible(false);
             match b.build() {
                 Ok(w) => {
                     #[cfg(target_os = "macos")]
-                    over_fullscreen(&w);
+                    {
+                        over_fullscreen(&w);
+                        apply_liquid_glass(&w, 22.0);
+                    }
                     let app2 = app.clone();
                     w.on_window_event(move |e| {
                         if let tauri::WindowEvent::Focused(false) = e {
@@ -922,13 +927,15 @@ fn open_onboarding(app: &AppHandle, mode: Option<&str>) {
         // macOS: the first click acts even while another app is active, instead of only activating Jarvis.
         .accept_first_mouse(true)
         .focused(true)
-        .background_color(tauri::window::Color(5, 16, 18, 255));
+        .transparent(true);
     #[cfg(target_os = "macos")]
     {
         b = b.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
     }
     match b.build() {
         Ok(w) => {
+            #[cfg(target_os = "macos")]
+            apply_liquid_glass(&w, 16.0);
             ONBOARDING.store(true, Ordering::Relaxed);
             let app2 = app.clone();
             w.on_window_event(move |e| {
@@ -1155,6 +1162,166 @@ fn over_fullscreen(w: &WebviewWindow) {
         let _: () = msg_send![win, setCollectionBehavior: behavior | FULL_SCREEN_AUXILIARY];
         let _: () = msg_send![win, setLevel: STATUS_BAR_LEVEL + 1];
     });
+}
+
+/// Inserts a native macOS translucent Liquid Glass vibrancy surface (NSGlassEffectView on macOS 26+ when
+/// present, else NSVisualEffectView .hudWindow / .behindWindow) behind the transparent WKWebView.
+#[cfg(target_os = "macos")]
+fn apply_liquid_glass(w: &WebviewWindow, radius: f64) {
+    let Ok(p) = w.ns_window() else { return };
+    let p = p as usize;
+    let _ = w.run_on_main_thread(move || unsafe {
+        use objc2::runtime::{AnyClass, AnyObject, Bool};
+        use objc2::{msg_send, sel};
+        let win = p as *mut AnyObject;
+        if win.is_null() {
+            return;
+        }
+        let _: () = msg_send![win, setOpaque: Bool::NO];
+        if let Some(color_cls) = AnyClass::get(c"NSColor") {
+            let clear: *mut AnyObject = msg_send![color_cls, clearColor];
+            let _: () = msg_send![win, setBackgroundColor: clear];
+        }
+        if let (Some(app_cls), Some(str_cls)) = (AnyClass::get(c"NSAppearance"), AnyClass::get(c"NSString")) {
+            let name: *mut AnyObject = msg_send![str_cls, stringWithUTF8String: c"NSAppearanceNameDarkAqua".as_ptr()];
+            let dark: *mut AnyObject = msg_send![app_cls, appearanceNamed: name];
+            if !dark.is_null() {
+                let _: () = msg_send![win, setAppearance: dark];
+            }
+        }
+        let content: *mut AnyObject = msg_send![win, contentView];
+        if content.is_null() {
+            return;
+        }
+        let _: () = msg_send![content, setWantsLayer: Bool::YES];
+        let layer: *mut AnyObject = msg_send![content, layer];
+        if !layer.is_null() {
+            let _: () = msg_send![layer, setCornerRadius: radius];
+            let _: () = msg_send![layer, setMasksToBounds: Bool::YES];
+        }
+        let frame: NsRect = msg_send![content, bounds];
+        let use_glass = AnyClass::get(c"NSGlassEffectView");
+        let Some(cls) = use_glass.or_else(|| AnyClass::get(c"NSVisualEffectView")) else { return };
+        let alloc: *mut AnyObject = msg_send![cls, alloc];
+        let view: *mut AnyObject = msg_send![alloc, initWithFrame: frame];
+        if view.is_null() {
+            return;
+        }
+        let _: () = msg_send![view, setAutoresizingMask: 18usize];
+        if use_glass.is_some() {
+            // NSGlassEffectViewStyle::Clear = 1: pure refractive see-through Liquid Glass without heavy color paint.
+            let has_style: Bool = msg_send![view, respondsToSelector: sel!(setStyle:)];
+            if has_style.as_bool() {
+                let _: () = msg_send![view, setStyle: 1isize];
+            }
+            let has_cr: Bool = msg_send![view, respondsToSelector: sel!(setCornerRadius:)];
+            if has_cr.as_bool() {
+                let _: () = msg_send![view, setCornerRadius: radius];
+            }
+            let has_tint: Bool = msg_send![view, respondsToSelector: sel!(setTintColor:)];
+            if has_tint.as_bool() {
+                let _: () = msg_send![view, setTintColor: std::ptr::null::<AnyObject>()];
+            }
+        } else {
+            // NSVisualEffectMaterial::FullScreenUI = 15, BlendingMode::BehindWindow = 0, State::Active = 1
+            let _: () = msg_send![view, setMaterial: 15isize];
+            let _: () = msg_send![view, setBlendingMode: 0isize];
+            let _: () = msg_send![view, setState: 1isize];
+        }
+        // NSWindowOrderingMode::Below = -1
+        let _: () = msg_send![content, addSubview: view, positioned: -1isize, relativeTo: std::ptr::null::<AnyObject>()];
+        let _: () = msg_send![view, release];
+    });
+    let _ = w.with_webview(|wv| unsafe {
+        use objc2::runtime::{AnyClass, AnyObject, Bool};
+        use objc2::msg_send;
+        let web = wv.inner() as *mut AnyObject;
+        if web.is_null() {
+            return;
+        }
+        if let (Some(str_cls), Some(num_cls)) = (AnyClass::get(c"NSString"), AnyClass::get(c"NSNumber")) {
+            let key: *mut AnyObject = msg_send![str_cls, stringWithUTF8String: c"drawsBackground".as_ptr()];
+            let no: *mut AnyObject = msg_send![num_cls, numberWithBool: Bool::NO];
+            let _: () = msg_send![web, setValue: no, forKey: key];
+        }
+    });
+    let alpha = (GLASS_PCT.load(Ordering::Relaxed) as f64 / 100.0).clamp(0.05, 0.85);
+    update_window_glass(w, alpha);
+}
+
+#[cfg(target_os = "macos")]
+fn update_window_glass(w: &WebviewWindow, alpha: f64) {
+    let Ok(p) = w.ns_window() else { return };
+    let p = p as usize;
+    let a = alpha.clamp(0.05, 0.85);
+    let _ = w.run_on_main_thread(move || unsafe {
+        use objc2::runtime::{AnyClass, AnyObject, Bool};
+        use objc2::{msg_send, sel};
+        let win = p as *mut AnyObject;
+        if win.is_null() {
+            return;
+        }
+        let content: *mut AnyObject = msg_send![win, contentView];
+        if content.is_null() {
+            return;
+        }
+        let subs: *mut AnyObject = msg_send![content, subviews];
+        if subs.is_null() {
+            return;
+        }
+        let n: usize = msg_send![subs, count];
+        let glass_cls = AnyClass::get(c"NSGlassEffectView");
+        let vis_cls = AnyClass::get(c"NSVisualEffectView");
+        for i in 0..n {
+            let v: *mut AnyObject = msg_send![subs, objectAtIndex: i];
+            if v.is_null() {
+                continue;
+            }
+            if let Some(gc) = glass_cls {
+                let is_g: Bool = msg_send![v, isKindOfClass: gc];
+                if is_g.as_bool() {
+                    let has_style: Bool = msg_send![v, respondsToSelector: sel!(setStyle:)];
+                    if has_style.as_bool() {
+                        let _: () = msg_send![v, setStyle: if a <= 0.36 { 1isize } else { 0isize }];
+                    }
+                    let has_tint: Bool = msg_send![v, respondsToSelector: sel!(setTintColor:)];
+                    if has_tint.as_bool() {
+                        if a <= 0.16 {
+                            let _: () = msg_send![v, setTintColor: std::ptr::null::<AnyObject>()];
+                        } else if let Some(color_cls) = AnyClass::get(c"NSColor") {
+                            let ta = ((a - 0.12) * 0.58).clamp(0.0, 0.45);
+                            let tint: *mut AnyObject = msg_send![color_cls, colorWithSRGBRed: 0.05f64, green: 0.06f64, blue: 0.09f64, alpha: ta];
+                            let _: () = msg_send![v, setTintColor: tint];
+                        }
+                    }
+                    break;
+                }
+            }
+            if let Some(vc) = vis_cls {
+                let is_v: Bool = msg_send![v, isKindOfClass: vc];
+                if is_v.as_bool() {
+                    let _: () = msg_send![v, setMaterial: if a <= 0.38 { 15isize } else { 13isize }];
+                    let _: () = msg_send![v, setAlphaValue: (0.48 + a * 0.58).clamp(0.45, 1.0)];
+                    break;
+                }
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn set_glass_opacity(app: AppHandle, opacity: f64) {
+    let pct = (opacity * 100.0).round().clamp(5.0, 85.0) as u8;
+    GLASS_PCT.store(pct, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    {
+        for label in [PANEL_LABEL, ONBOARDING_LABEL] {
+            if let Some(w) = app.get_webview_window(label) {
+                update_window_glass(&w, (pct as f64) / 100.0);
+            }
+        }
+    }
+    let _ = (&app, opacity);
 }
 
 /// WebKit caps page animation frames near 60 fps; on a 120 Hz screen that makes following the cursor
@@ -1772,6 +1939,17 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
             }
         }
         Some("panel_show") => show_panel(app, None, false),
+        Some("panel_glass") => {
+            if let Some(alpha) = msg.get("opacity").and_then(Value::as_f64) {
+                set_glass_opacity(app.clone(), alpha);
+                if let Some(w) = app.get_webview_window(PANEL_LABEL) {
+                    let _ = w.eval(&format!("document.documentElement.style.setProperty('--glass-alpha','{:.2}')", alpha.clamp(0.05, 0.85)));
+                }
+                if let Some(w) = app.get_webview_window(ONBOARDING_LABEL) {
+                    let _ = w.eval(&format!("document.documentElement.style.setProperty('--glass-alpha','{:.2}')", alpha.clamp(0.05, 0.85)));
+                }
+            }
+        }
         Some("diagnostics") => {
             let app = app.clone();
             thread::spawn(move || to_sidecar(&app, &diagnostics(&app)));
@@ -1932,7 +2110,7 @@ fn main() {
         .manage(HighlightChord(Mutex::new(vec!["control".into(), "command".into()])))
         .manage(VoiceModel(Mutex::new(None)))
         .manage(PermGuide(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, pick_folder, esc_watch, relaunch, focus_guide, guide_aside, drag_window])
+        .invoke_handler(tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, set_glass_opacity, pick_folder, esc_watch, relaunch, focus_guide, guide_aside, drag_window])
         .on_menu_event(|app, e| match e.id.as_ref() {
             "quit" => app.exit(0),
             "restart" => spawn_sidecar(app),

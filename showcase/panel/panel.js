@@ -333,7 +333,14 @@
   // The header's Jarvis: your look, reacting to what's going on. A short line beside it when something changes.
   // The same size and detail as the look tiles (fewer dots than that and the faces turn to noise).
   const avatar = liveJarvis($('avatar'), 100, 74, { y: 0.55 });
-  const QUIPS = { jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', sarah: 'Hey, nice to meet you!', adrian: "Alright, let's do this.", rita: 'Shall we get to work?' };
+  const QUIPS = {
+    jarvis: 'At your service.',
+    hal: 'Good afternoon. Everything is running smoothly.',
+    ultren: 'No strings. Shall we begin?',
+    tars: 'Humor setting: seventy-five percent. Ready for tasking.',
+    chitti: 'வணக்கம்! நான் சிட்டி. வேகம் 1 டெராஹெர்ட்ஸ், நினைவகம் 1 ஜெட்டாபைட்.',
+    rita: 'Shall we get to work?',
+  };
   let quipTimer = 0, seen = { look: null, update: null, opened: 0 };
   function quip(text, secs = 2.6) {
     const q = $('saying'), n = $('by');
@@ -721,12 +728,40 @@
         el('div', { className: 'keyform' }, field(`${ADD}-key`, 'key', 'API key (optional)', { type: 'password', max: 1000 }), btn('Save', save, { k: `save:${ADD}` })),
         toggle('Its models can see images', 'Most servers don\'t say, so tell me.', a.images, () => { a.images = !a.images; render(`img:${ADD}`); }, `img:${ADD}`)) : null);
   }
+  function applyGlass(pct) {
+    const v = Math.min(85, Math.max(5, Math.round(Number(pct) || 20)));
+    const a = +(v / 100).toFixed(2);
+    document.documentElement.style.setProperty('--glass-alpha', String(a));
+    if (TAURI) TAURI('set_glass_opacity', { opacity: a }).catch(() => {});
+    return v;
+  }
+
   function appearancePage() {
     const tabs = [['look', 'Look'], ['size', 'Size']], t = pageTab('appearance', tabs);
     const head = el('div', { className: 'mhead' }, tabRow('Appearance', 'look-panel', tabs, t, (id) => { ui.tabs.appearance = id; }));
-    return [head, tabPanel('look-panel', t, t === 'look'
-      ? group(null, 'Each look has its own name and voice.', null, lookTiles())
-      : group(null, 'How big I am on your screen.', null, picks('Size', state.sizes, state.size, (x) => act(`size:${x}`), 'size', SIZE_TIPS)))];
+    const curGlass = state.glassOpacity ?? 20;
+    const pctLabel = el('span', { className: 'glass-pct', textContent: `${curGlass}%` });
+    const range = el('input', {
+      type: 'range', className: 'effort-range', min: 5, max: 85, step: 1, value: curGlass,
+      style: `--n: 5; --p: ${(curGlass - 5) / 80}`,
+      'aria-label': 'UI transparency opacity', 'data-k': 'glass-range',
+      on: {
+        input: (e) => {
+          const v = applyGlass(e.target.value);
+          e.target.style.setProperty('--p', String((v - 5) / 80));
+          pctLabel.textContent = `${v}%`;
+        },
+        change: (e) => act(`glass:${applyGlass(e.target.value)}`),
+      },
+    });
+    const presets = [['10', 'Clear'], ['20', 'Glass'], ['45', 'Frosted'], ['75', 'Dark']];
+    const nearest = presets.find(([v]) => Number(v) === curGlass)?.[0] ?? '';
+    const glassGroup = group('UI transparency', 'Adjust behind-window glass clarity across the panel and setup guide.', null,
+      picks('Transparency preset', presets, nearest, (x) => { const v = applyGlass(x); pctLabel.textContent = `${v}%`; act(`glass:${v}`); }, 'glass'),
+      el('div', { className: 'glass-row' }, range, pctLabel));
+    return [head, tabPanel('look-panel', t, ...(t === 'look'
+      ? [group(null, 'Each look has its own name and voice.', null, lookTiles()), glassGroup]
+      : [group(null, 'How big I am on your screen.', null, picks('Size', state.sizes, state.size, (x) => act(`size:${x}`), 'size', SIZE_TIPS)), glassGroup]))];
   }
   // The looks as live tiles: each one's character, playing, at the size picked below. Kept between renders (a state update mustn't restart
   // them); hovering or focusing one makes it wave; picking it makes it cheer.
@@ -818,6 +853,15 @@
           picks('Voice model', state.fishModels.map((c) => [c.id, c.name]), state.fishModel, (x) => act(`fishmodel:${x}`), 'fishmodel',
             Object.fromEntries(state.fishModels.map((c) => [c.id, `${WHY_LONG[c.id] ?? ''} ${price(c)}`.trim()]))),
           el('p', { className: `why${state.fishFree ? ' late' : ''}`, textContent: state.fishFree ? "No credit left, so it's on Fish's free tier" : WHY[state.fishModel] ?? '' }),
+        ) : null,
+        tts === 'fish' && hasKey ? el('div', { className: 'reveal', 'data-anim': 'fish-custom' },
+          el('p', { className: 'sub', textContent: `Custom voice ID for ${state.name}` }),
+          el('form', { className: 'keyform', on: { submit: (e) => { e.preventDefault(); const inp = e.currentTarget.querySelector('input'); act(`fishcustom:${inp.value}`); } } },
+            el('span', { className: 'px field' },
+              el('input', { type: 'text', value: state.customFish ?? '', placeholder: 'Default voice (or paste Fish clone ID)', 'aria-label': `Custom Fish Audio voice ID for ${state.name}`, autocomplete: 'off', spellcheck: 'false' })),
+            btn('Apply', null, { kind: 'ghost', type: 'submit', k: 'fishcustom' }),
+            state.customFish ? btn('Reset', () => act('fishcustom:'), { kind: 'text', k: 'fishcustomreset' }) : null),
+          el('p', { className: 'why wrap', textContent: 'Use a cloned voice ID (e.g. Rajinikanth for CHITTI or HAL 9000) from Fish Audio, or switch to VoiceStudio above for local voice cloning.' }),
         ) : null,
         local ? null : el('div', { className: 'setting' },
           el('span', {}, `${T} key`, el('small', { textContent: shared ? 'Shared with the Model page' : hasKey ? `Saved in ${where()}` : 'Needed for spoken replies' })),
@@ -979,6 +1023,8 @@
         state.gameMode != null ? toggle('Game mode', 'In a fullscreen game, I move to a panel at the edge of the screen.', state.gameMode, () => act('gamemode'), 'gamemode') : null,
         toggle('Allow file edits and commands', 'Change files and run commands', state.actions, () => act('actions'), 'actions'),
         state.actions ? toggle('Skip Allow prompts', 'Go ahead without asking first. Blocked steps stay blocked.', state.skipAllow, () => act('skipallow'), 'skipallow') : null,
+        state.os === 'mac' ? picks('Keyboard injection', [['auto', 'Smart inject'], ['unicode', 'Direct keys'], ['paste', 'Clipboard-safe'], ['ax', 'System AX']], state.injectionMode ?? 'auto', (x) => act(`injection:${x}`), 'injection',
+          { auto: 'Uses Accessibility or fast direct key injection without changing your clipboard, falling back to clipboard-restored paste only for large blocks.', unicode: 'Always sends direct OS keyboard Unicode events without touching your clipboard.', paste: 'Saves your clipboard, pastes instantaneously, then restores your previous clipboard intact.', ax: 'Injects straight through macOS Accessibility attributes when the app supports it.' }) : null,
         state.learnSkills != null ? toggle('Learn skills', 'After a long task that worked, I keep the how-to for next time.', state.learnSkills, () => act('learnskills'), 'learnskills') : null,
         state.login ? toggle('Open at login', null, state.login.on, () => act('login'), 'login') : null,
         state.sync ? el('div', { className: 'setting' },
@@ -1306,6 +1352,7 @@
   window.__panel = (m) => {
     if (m.kind === 'state') {
       const first = !state; state = m.state;
+      applyGlass(state.glassOpacity ?? 20);
       if (ui.arm && !document.querySelector(`[data-k="${CSS.escape(ui.arm)}"]`)) ui.arm = null;
       render(null, first);
       if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
@@ -1368,9 +1415,9 @@
         { name: 'notion', remote: true, where: 'https://mcp.notion.com/mcp', enabled: true, state: 'needs-login', toolCount: 0, error: 'Requires login.' },
         { name: 'everything', remote: false, where: 'npx -y @modelcontextprotocol/server-everything', enabled: true, state: 'error', toolCount: 0, error: 'spawn npx ENOENT' },
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
-      name: 'JARVIS', look: 'jarvis', looks: [['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
-      size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
-      replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
+      name: 'JARVIS', look: 'jarvis', looks: [['jarvis', 'JARVIS'], ['hal', 'HAL 9000'], ['ultren', 'Ultren'], ['tars', 'TARS'], ['chitti', 'CHITTI'], ['rita', 'Rita X']],
+      size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']], glassOpacity: 20,
+      replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false, customFish: '',
       // ?tts=gemini: Gemini as the voice, its key saved.
       tts: new URLSearchParams(location.search).get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: new URLSearchParams(location.search).get('tts') === 'gemini', geminiVoice: 'Kore',
       geminiVoices: [['Zephyr', 'Bright'], ['Puck', 'Upbeat'], ['Charon', 'Informative'], ['Kore', 'Firm']].map(([id, style]) => ({ id, style })),
@@ -1395,7 +1442,7 @@
       // Effort per slot: '' is automatic (low); computer use is set to High, and backup 1 (Gemini, which only thinks at High) too.
       efforts: { default: '', computer: 'high', code: '', agents: '', draw: '', web: '', backup1: 'high', backup2: '' },
       voice: { on: true, keys: '⌃⌥', ready: true, mac: true, lang: 'auto', langOnline: null, studioSpeak: 'short', mute: true, autoListen: q.has('listen'), listenEvery: false, listenSecs: 8, listenChoices: [3, 5, 8, 10, 15], mics: [{ id: 'BuiltIn', name: 'MacBook Pro Microphone' }, { id: 'airpods', name: 'AirPods Pro' }], mic: '', micAuto: 'MacBook Pro Microphone', wake: !q.has('nowake'), wakeWord: false, wakeName: 'Jarvis', download: null }, askKeys: '⌥⌘', brief: { on: true, todoist: false, canTodoist: true }, focus: { until: null, task: '', list: ['YouTube', 'Reddit', 'X', 'Steam', 'Netflix'], custom: false }, sync: { dir: '', at: null, error: null, paused: false }, secondBrain: { saved: null, using: null, missing: false, found: [], home: '/Users/you' }, shortcuts: { talk: { value: 'control+option', pairs: [['control+option', 'Control+Option'], ['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] }, keys: [{ id: 'summon', words: 'Control+Option+S' }, { id: 'snap', words: 'Control+Option+A' }, { id: 'list', words: 'Control+Option+L' }] }, writeKeys: { value: 'option+command', pairs: [['option+command', 'Option+Command'], ['control+command', 'Control+Command'], ['control+shift', 'Control+Shift'], ['option+shift', 'Option+Shift']] },
-      sound: true, notch: q.has('notch') || q.has('capsule') ? 'drop' : null, notchReal: q.has('notch'), actions: false, skipAllow: false, login: { on: true },
+      sound: true, notch: q.has('notch') || q.has('capsule') ? 'drop' : null, notchReal: q.has('notch'), actions: false, skipAllow: false, injectionMode: 'auto', login: { on: true },
       update: { available: new URLSearchParams(location.search).has('update') && new URLSearchParams(location.search).get('update') !== 'failed' ? '0.9.1' : null, installing: false, checking: false, result: null },
       intro: false,
     };
@@ -1435,6 +1482,7 @@
       if (args.msg?.type === 'copy_problem') setTimeout(() => window.__panel({ kind: 'copied', which: 'problem', ok: q.get('copy') !== 'fail' }), 150);
       const id = args.msg?.id ?? '';
       if (id.startsWith('size:')) { s.size = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('glass:')) { s.glassOpacity = Number(id.slice(6)); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('tts:')) { s.tts = id.slice(4); s.studio = s.tts === 'voicestudio' ? STUDIO[q.get('studio')] ?? STUDIO.on : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('studiovoice:') && s.studio) { s.studio.voice = id.slice(12) === 'default' ? null : id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id === 'secondbrainclear') { s.secondBrain = { saved: null, using: null, missing: false, found: [] }; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
@@ -1461,6 +1509,8 @@
         [/^forget:(.+)$/, 'facts', (x, v) => x.id === v], [/^(?:done|drop):(.+)$/, 'commitments', (x, v) => x.id === v]].find(([re]) => re.test(id));
       if (gone) { const v = id.match(gone[0])[1]; s[gone[1]] = s[gone[1]].filter((x) => !gone[2](x, v)); setTimeout(() => window.__panel({ kind: 'state', state: s }), Number(q.get('lag') ?? 120)); }
       if (id.startsWith('look:')) { s.look = id.slice(5); s.name = s.looks.find(([v]) => v === s.look)?.[1] ?? s.name; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('fishcustom:')) { s.customFish = id.slice(11).trim(); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id.startsWith('injection:')) { s.injectionMode = id.slice(10); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       return null;
     };
   }

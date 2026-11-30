@@ -8,6 +8,8 @@
 //   jarvis-hands select <out.png>             drag to choose an area (built-in macOS selection UI)
 //   jarvis-hands ui front|app:<name>          the window's buttons, fields, etc. with ids
 //   jarvis-hands act <json>                   {"app":"Brave","steps":[{"do":"focus","id":3},{"do":"type","text":"hi"}]}
+//   jarvis-hands inject <json>                {"app":"Notes","text":"...","mode":"auto|ax|unicode|paste"}
+//   jarvis-hands permissions                  macOS Accessibility & Screen Recording readiness
 //   jarvis-hands trusted [--prompt]           Accessibility permission status
 //   jarvis-hands locate-control <target> <id>  where one control (from `ui`) is on screen, for pointing
 //   jarvis-hands screencheck                  takes (and deletes) one test screenshot: {"seen": true|false}
@@ -251,23 +253,52 @@ func nearbyLabel(_ e: AXUIElement) -> String? {
     return nil
 }
 
-/// Controls scrolled out of view come after the visible ones (marked offscreen), so long pages and chat
-/// histories can't push what's actually on screen off the list.
-func walk(_ app: AXUIElement, _ w: Win? = nil, limit: Int = 260) -> [(AXUIElement, [String: Any])] {
-    guard let root = axWindow(app, w) else { return [] }
+/// Normalize whitespace for extracted AX text without regex allocation on already-clean single lines.
+func normText(_ raw: String) -> String {
+    if !raw.contains("\n") && !raw.contains("\r") && !raw.contains("\t") && !raw.contains("  ") {
+        return raw.trimmingCharacters(in: .whitespaces)
+    }
+    var out = ""
+    out.reserveCapacity(raw.count)
+    var inSpace = true
+    for scalar in raw.unicodeScalars {
+        if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+            if !inSpace { out.append(" "); inSpace = true }
+        } else {
+            out.unicodeScalars.append(scalar)
+            inSpace = false
+        }
+    }
+    if out.last == " " { out.removeLast() }
+    return out
+}
+
+struct TextScan { var on: [(CGFloat, CGFloat, String)] = []; var off: [(CGFloat, String)] = [] }
+
+/// Single-pass accessibility walk collecting interactive controls and optionally visible/off-screen text.
+func walkAndScan(_ app: AXUIElement, _ w: Win? = nil, limit: Int = 260, wantOn: Bool = false, wantOff: Bool = false) -> (controls: [(AXUIElement, [String: Any])], scan: TextScan) {
+    var scan = TextScan()
+    guard let root = axWindow(app, w) else { return ([], scan) }
     let view = w.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) } ?? frame(root) ?? .infinite
     var found: [(AXUIElement, [String: Any])] = [], hidden: [(AXUIElement, [String: Any])] = []
-    var stack: [(AXUIElement, Int)] = [(root as! AXUIElement, 0)]
+    var seenOn = Set<String>(), seenOff = Set<String>()
+    var stack: [(AXUIElement, Int)] = [(root, 0)]
     var visited = 0
-    while let (el, depth) = stack.popLast(), found.count < limit, visited < 8000 {
+    let wantText = wantOn || wantOff
+    let maxVisit = wantOff ? 12000 : 8000
+    let maxDepth = wantText ? 60 : 40
+    let baseAttrs = wantText
+        ? [kAXRoleAttribute, kAXChildrenAttribute, kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPositionAttribute, kAXSizeAttribute]
+        : [kAXRoleAttribute, kAXChildrenAttribute]
+    while let (el, depth) = stack.popLast(), visited < maxVisit {
+        if !wantText, found.count >= limit { break }
         visited += 1
-        let rc = attrs(el, [kAXRoleAttribute, kAXChildrenAttribute])
+        let rc = attrs(el, baseAttrs)
         let role = strOf(rc[0]) ?? ""
-        // Everything a control's line needs, in one round trip.
-        let c = INTERACTIVE.contains(role) ? attrs(el, [kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
-                                                        "AXPlaceholderValue", kAXHelpAttribute, kAXTitleUIElementAttribute, kAXValueAttribute, kAXFocusedAttribute]) : []
-        if !c.isEmpty, let f = frameOf(c[0], c[1]), f.width > 1, f.height > 1 {
-            if (c[2] as? Bool) != false {
+        if found.count < limit, INTERACTIVE.contains(role), visited <= 8000 {
+            let c = attrs(el, [kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+                               "AXPlaceholderValue", kAXHelpAttribute, kAXTitleUIElementAttribute, kAXValueAttribute, kAXFocusedAttribute])
+            if let f = frameOf(c[0], c[1]), f.width > 1, f.height > 1, (c[2] as? Bool) != false {
                 let title = strOf(c[3]), placeholder = strOf(c[5])
                 var label = title ?? strOf(c[4]) ?? placeholder ?? strOf(c[6]) ?? ""
                 if label.isEmpty, let t = c[7], CFGetTypeID(t) == AXUIElementGetTypeID() { label = str(t as! AXUIElement, kAXValueAttribute) ?? "" }
@@ -284,13 +315,31 @@ func walk(_ app: AXUIElement, _ w: Win? = nil, limit: Int = 260) -> [(AXUIElemen
                 else if hidden.count < 40 { item["offscreen"] = true; hidden.append((el, item)) }
             }
         }
-        if depth < 40, let kids = rc[1] as? [AXUIElement] {
+        if wantText, (role == "AXStaticText" || role == "AXHeading"), let f = frameOf(rc[5], rc[6]) {
+            if view.intersects(f) {
+                if wantOn, visited <= 8000, let t = strOf(rc[2]) ?? strOf(rc[3]) ?? strOf(rc[4]) {
+                    let line = normText(t)
+                    if line.count >= 2, seenOn.insert(line).inserted { scan.on.append((f.minY, f.minX, String(line.prefix(160)))) }
+                }
+            } else if wantOff, f.height > 1, let t = strOf(rc[2]) ?? strOf(rc[3]) {
+                let line = normText(t)
+                if line.count >= 2, seenOff.insert(line).inserted { scan.off.append((f.minY, String(line.prefix(160)))) }
+            }
+        }
+        if depth < maxDepth, let kids = rc[1] as? [AXUIElement] {
             for k in kids.reversed() { stack.append((k, depth + 1)) }
         }
     }
-    return (found + hidden.prefix(max(0, limit - found.count))).enumerated().map { i, c in
+    let controls = (found + hidden.prefix(max(0, limit - found.count))).enumerated().map { i, c in
         var item = c.1; item["id"] = i + 1; return (c.0, item)
     }
+    return (controls, scan)
+}
+
+/// Controls scrolled out of view come after the visible ones (marked offscreen), so long pages and chat
+/// histories can't push what's actually on screen off the list.
+func walk(_ app: AXUIElement, _ w: Win? = nil, limit: Int = 260) -> [(AXUIElement, [String: Any])] {
+    walkAndScan(app, w, limit: limit, wantOn: false, wantOff: false).controls
 }
 
 /// Any visible element whose text matches `query` (labels, headings, version numbers, plain text), best first:
@@ -526,27 +575,26 @@ func typeVerdict(before: String?, now: String?, text: String) -> TypeVerdict {
 /// The done line for typing that couldn't be read back; the sidecar keys its "check the screen" note on it.
 let TYPED_UNCONFIRMED = "typed text, but couldn't confirm the field took it (check the screen)"
 
-/// Puts the cursor in a field, replaces its text and reads back what it shows. Never types unless the field
+/// Puts the cursor in a field, injects its text and reads back what it shows. Never types unless the field
 /// really has focus, so text can't land in some other field or set off page shortcuts.
-func typeInto(_ app: AXUIElement, _ e: AXUIElement, _ text: String) -> (ok: Bool, shows: String) {
+func typeInto(_ app: AXUIElement, _ e: AXUIElement, _ text: String, mode: InjectionMode = .auto) -> (ok: Bool, shows: String, method: String) {
     // A field further down the page: scroll it into view first, or the click lands on whatever is at its old spot.
     if let f = frame(e), let wf = axWindowFrame(e), !wf.contains(CGPoint(x: f.midX, y: min(f.midY, f.minY + 12))) {
-        AXUIElementPerformAction(e, "AXScrollToVisible" as CFString); Thread.sleep(forTimeInterval: 0.3)
+        AXUIElementPerformAction(e, "AXScrollToVisible" as CFString); Thread.sleep(forTimeInterval: 0.22)
     }
     AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     if let f = frame(e) { click(CGPoint(x: f.midX, y: min(f.midY, f.minY + 12))) }
-    Thread.sleep(forTimeInterval: 0.08)
+    Thread.sleep(forTimeInterval: 0.04)
     let role = axRole(e)
-    if !inWebPage(e), !["AXDateField", "AXTimeField", "AXDateTimeArea"].contains(role),
-       AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, text as CFString) == .success, str(e, kAXValueAttribute) == text {
-        return (true, text)
+    if (mode == .auto || mode == .ax), !["AXDateField", "AXTimeField", "AXDateTimeArea"].contains(role), axInject(app, e, text, replace: true) {
+        return (true, text, "ax")
     }
     let focusedHere: Bool = {
         if (attr(e, kAXFocusedAttribute) as? Bool) == true { return true }
         guard let f = focusedEl(app) else { return false }
         return CFEqual(f, e) || (frame(f).map { fr in frame(e).map { $0.intersects(fr) } ?? false } ?? false)
     }()
-    if !focusedHere, !["AXDateField", "AXTimeField", "AXDateTimeArea"].contains(role) { return (false, str(e, kAXValueAttribute) ?? "") }
+    if !focusedHere, !["AXDateField", "AXTimeField", "AXDateTimeArea"].contains(role) { return (false, str(e, kAXValueAttribute) ?? "", "none") }
     if ["AXDateField", "AXTimeField", "AXDateTimeArea"].contains(role) {
         // Date fields are a row of segments (month, day, year): start in the first and type digits; each
         // segment moves on by itself when full.
@@ -567,27 +615,27 @@ func typeInto(_ app: AXUIElement, _ e: AXUIElement, _ text: String) -> (ok: Bool
         let before = Set(windows().filter { $0.pid == pid }.map { $0.id })
         let pairs: [((AXUIElement, CGRect)?, String)] = segs.count == parts.count ? zip(segs, parts).map { ($0, $1) } : [(segs.first, parts.joined())]
         for (seg, part) in pairs {
-            if let seg { click(CGPoint(x: seg.1.midX, y: seg.1.midY)); Thread.sleep(forTimeInterval: 0.08) }
+            if let seg { click(CGPoint(x: seg.1.midX, y: seg.1.midY)); Thread.sleep(forTimeInterval: 0.06) }
             for ch in part {
                 guard let k = digitKey[ch] else { continue }
                 let d = CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: true)!, u = CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: false)!
                 d.flags = []; u.flags = []
                 send(d); send(u)
-                Thread.sleep(forTimeInterval: 0.03)
+                Thread.sleep(forTimeInterval: 0.02)
             }
         }
-        Thread.sleep(forTimeInterval: 0.15)
+        Thread.sleep(forTimeInterval: 0.12)
         // Safari opens a calendar in its own little window over the form; later clicks would land on its days.
         // Tab closes it and keeps the date (Return would submit the form).
         if windows().contains(where: { $0.pid == pid && !before.contains($0.id) && $0.title.isEmpty && $0.w < 500 && $0.h < 500 }) {
-            _ = pressKey("tab"); Thread.sleep(forTimeInterval: 0.2)
+            _ = pressKey("tab"); Thread.sleep(forTimeInterval: 0.16)
         }
-        return (true, segs.compactMap { str($0.0, kAXValueAttribute) }.joined(separator: "/"))
-    } else {
-        _ = pressKey("cmd+a"); typeText(text)
+        return (true, segs.compactMap { str($0.0, kAXValueAttribute) }.joined(separator: "/"), "digits")
     }
-    Thread.sleep(forTimeInterval: 0.12)
-    return (true, str(e, kAXValueAttribute) ?? "")
+    _ = pressKey("cmd+a")
+    let res = injectText(text, mode: mode, app: app, element: e, replace: true)
+    Thread.sleep(forTimeInterval: 0.06)
+    return (res.ok, str(e, kAXValueAttribute) ?? "", res.method)
 }
 
 /// A menu item or list option with this text anywhere in the app: open dropdown menus and pickers often
@@ -745,34 +793,17 @@ func scrollToText(_ app: AXUIElement, _ w: Win, _ q: String) -> Bool {
 /// kept (headings up top, contact details and footers at the bottom), with a note for what's in between.
 /// Every text and heading in the window, in one pass (role, text, place and children in one round trip each):
 /// on-screen texts as (y, x, text) for pageText, and scrolled-out-of-view ones for offscreenText.
-struct TextScan { var on: [(CGFloat, CGFloat, String)] = []; var off: [(CGFloat, String)] = [] }
+/// Extracts currently highlighted/selected text from the focused element (excluding password fields).
+func selectedTextOf(_ app: AXUIElement) -> String? {
+    guard let el = focusedEl(app) else { return nil }
+    let role = axRole(el)
+    if role == "AXSecureTextField" || str(el, kAXSubroleAttribute) == "AXSecureTextField" { return nil }
+    guard let raw = str(el, kAXSelectedTextAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+    return String(raw.prefix(600))
+}
+
 func scanText(_ app: AXUIElement, _ w: Win, wantOn: Bool = true, wantOff: Bool = true) -> TextScan {
-    var scan = TextScan()
-    guard let root = axWindow(app, w) else { return scan }
-    let win = CGRect(x: w.x, y: w.y, width: w.w, height: w.h)
-    var seenOn = Set<String>(), seenOff = Set<String>(), visited = 0
-    var stack: [(AXUIElement, Int)] = [(root, 0)]
-    // The in-view pass stopped at 8000 elements and the out-of-view one at 12000; keep both limits.
-    let maxVisit = wantOff ? 12000 : 8000
-    while let (el, depth) = stack.popLast(), visited < maxVisit {
-        visited += 1
-        let a = attrs(el, [kAXRoleAttribute, kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute])
-        let role = strOf(a[0]) ?? ""
-        if role == "AXStaticText" || role == "AXHeading", let f = frameOf(a[4], a[5]) {
-            let norm = { (t: String) in t.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
-            if win.intersects(f) {
-                if wantOn, visited <= 8000, let t = strOf(a[1]) ?? strOf(a[2]) ?? strOf(a[3]) {
-                    let line = norm(t)
-                    if line.count >= 2, seenOn.insert(line).inserted { scan.on.append((f.minY, f.minX, String(line.prefix(160)))) }
-                }
-            } else if wantOff, f.height > 1, let t = strOf(a[1]) ?? strOf(a[2]) {
-                let line = norm(t)
-                if line.count >= 2, seenOff.insert(line).inserted { scan.off.append((f.minY, String(line.prefix(160)))) }
-            }
-        }
-        if depth < 60, let kids = a[6] as? [AXUIElement] { for k in kids.reversed() { stack.append((k, depth + 1)) } }
-    }
-    return scan
+    walkAndScan(app, w, limit: 0, wantOn: wantOn, wantOff: wantOff).scan
 }
 
 func offscreenText(_ app: AXUIElement, _ w: Win, cap: Int, scan: TextScan? = nil) -> [String] {
@@ -1194,18 +1225,217 @@ func pressMenuShortcut(_ app: AXUIElement, _ combo: String, press: Bool = true) 
     }
     return greyed ? .greyedOut : .notFound
 }
-func typeText(_ s: String) {
-    for chunk in Array(s.utf16).chunked(16) {
-        var u = chunk
-        let d = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true)!, up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)!
-        d.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
-        up.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
-        d.flags = []; up.flags = []
-        send(d); send(up)
-        Thread.sleep(forTimeInterval: 0.012)
+/// Clicks a menu bar item by path, e.g. "File > Export..." or "Edit > Paste".
+func pressMenuPath(_ app: AXUIElement, _ path: String) -> Bool {
+    let steps = path.split(separator: ">").map { fold(String($0)) }.filter { !$0.isEmpty }
+    guard !steps.isEmpty, let bar = attr(app, kAXMenuBarAttribute) else { return false }
+    var current = bar as! AXUIElement
+    for (idx, want) in steps.enumerated() {
+        let children = (attr(current, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        let match = children.first { item in
+            let title = fold(str(item, kAXTitleAttribute) ?? "")
+            return title == want || title.hasPrefix(want)
+        }
+        guard let el = match else { return false }
+        if idx == steps.count - 1 {
+            guard (attr(el, kAXEnabledAttribute) as? Bool) != false else { return false }
+            return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
+        }
+        let subMenus = (attr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        if let menu = subMenus.first {
+            current = menu
+        } else {
+            _ = AXUIElementPerformAction(el, kAXPressAction as CFString)
+            Thread.sleep(forTimeInterval: 0.05)
+            guard let opened = (attr(el, kAXChildrenAttribute) as? [AXUIElement])?.first else { return false }
+            current = opened
+        }
+    }
+    return false
+}
+
+enum InjectionMode: String {
+    case auto, ax, unicode, paste
+    static func parse(_ raw: String?) -> InjectionMode { InjectionMode(rawValue: (raw ?? "auto").lowercased()) ?? .auto }
+}
+
+enum InjectionOp: Equatable {
+    case text([UniChar])
+    case returnKey
+    case tabKey
+}
+
+/// Tokenizes text into virtual-key newlines/tabs and surrogate-pair-safe UTF-16 chunks (<= chunkSize code units).
+func tokenizeInjection(_ s: String, chunkSize: Int = 18) -> [InjectionOp] {
+    let units = Array(s.utf16)
+    var ops: [InjectionOp] = []
+    var buf: [UniChar] = []
+    buf.reserveCapacity(min(chunkSize, units.count))
+    func flushBuf() {
+        guard !buf.isEmpty else { return }
+        ops.append(.text(buf))
+        buf.removeAll(keepingCapacity: true)
+    }
+    var i = 0
+    while i < units.count {
+        let u = units[i]
+        if u == 0x000D { // \r or \r\n -> single Return key
+            flushBuf()
+            ops.append(.returnKey)
+            if i + 1 < units.count && units[i + 1] == 0x000A { i += 1 }
+            i += 1
+            continue
+        }
+        if u == 0x000A {
+            flushBuf()
+            ops.append(.returnKey)
+            i += 1
+            continue
+        }
+        if u == 0x0009 {
+            flushBuf()
+            ops.append(.tabKey)
+            i += 1
+            continue
+        }
+        let isHigh = (u >= 0xD800 && u <= 0xDBFF) && (i + 1 < units.count) && (units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF)
+        let need = isHigh ? 2 : 1
+        if buf.count + need > chunkSize { flushBuf() }
+        buf.append(u)
+        if isHigh {
+            buf.append(units[i + 1])
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    flushBuf()
+    return ops
+}
+
+/// Attempts zero-keystroke Accessibility injection on native macOS controls.
+func axInject(_ app: AXUIElement, _ e: AXUIElement?, _ text: String, replace: Bool) -> Bool {
+    guard let e else { return false }
+    if inWebPage(e) { return false }
+    let role = axRole(e)
+    if ["AXDateField", "AXTimeField", "AXDateTimeArea", "AXSecureTextField"].contains(role) { return false }
+    if replace {
+        var settable: DarwinBoolean = false
+        guard AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue else { return false }
+        if AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, text as CFString) == .success {
+            let after = str(e, kAXValueAttribute) ?? ""
+            return after == text || (text.isEmpty && after.isEmpty)
+        }
+        return false
+    }
+    guard !text.isEmpty else { return false }
+    var selSettable: DarwinBoolean = false
+    if AXUIElementIsAttributeSettable(e, kAXSelectedTextAttribute as CFString, &selSettable) == .success, selSettable.boolValue {
+        let before = str(e, kAXValueAttribute) ?? ""
+        if AXUIElementSetAttributeValue(e, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+            let after = str(e, kAXValueAttribute) ?? ""
+            if after != before || after.contains(String(text.prefix(24))) { return true }
+        }
+    }
+    return false
+}
+
+/// Captures pasteboard items, installs temporary text for the duration of `body`, and restores the prior pasteboard intact.
+func withRestoredPasteboard(_ text: String, _ pb: NSPasteboard = .general, _ body: () -> Bool) -> Bool {
+    let saved: [[NSPasteboard.PasteboardType: Data]] = (pb.pasteboardItems ?? []).compactMap { item in
+        var dict: [NSPasteboard.PasteboardType: Data] = [:]
+        for t in item.types {
+            if let data = item.data(forType: t) { dict[t] = data }
+        }
+        return dict.isEmpty ? nil : dict
+    }
+    pb.clearContents()
+    guard pb.setString(text, forType: .string) else { return false }
+    let ourChange = pb.changeCount
+    let ok = body()
+    if pb.changeCount == ourChange {
+        pb.clearContents()
+        if !saved.isEmpty {
+            let restored = saved.map { dict -> NSPasteboardItem in
+                let item = NSPasteboardItem()
+                for (t, data) in dict { item.setData(data, forType: t) }
+                return item
+            }
+            _ = pb.writeObjects(restored)
+        }
+    }
+    return ok
+}
+
+/// Direct OS-level CGEvent Unicode & virtual key injection without altering the user's clipboard.
+func unicodeInject(_ text: String, delayUs: useconds_t? = nil) {
+    let ops = tokenizeInjection(text, chunkSize: 18)
+    let gap = delayUs ?? useconds_t(inBackground ? 2800 : 1200)
+    for (idx, op) in ops.enumerated() {
+        switch op {
+        case .text(var u):
+            guard let d = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) else { continue }
+            d.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
+            up.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
+            d.flags = []; up.flags = []
+            send(d); send(up)
+        case .returnKey:
+            guard let d = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: false) else { continue }
+            d.flags = []; up.flags = []
+            send(d); send(up)
+        case .tabKey:
+            guard let d = CGEvent(keyboardEventSource: src, virtualKey: 48, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: src, virtualKey: 48, keyDown: false) else { continue }
+            d.flags = []; up.flags = []
+            send(d); send(up)
+        }
+        if idx + 1 < ops.count { usleep(gap) }
     }
 }
-extension Array { func chunked(_ n: Int) -> [[Element]] { stride(from: 0, to: count, by: n).map { Array(self[$0 ..< Swift.min($0 + n, count)]) } } }
+
+/// Fast clipboard-preserved paste injection (`Cmd+V` with full multi-item pasteboard restoration).
+func pasteInject(_ text: String, app: AXUIElement? = nil) -> Bool {
+    withRestoredPasteboard(text) {
+        var sent = false
+        if inBackground, let app {
+            switch shortcutRoute(item: pressMenuShortcut(app, "cmd+v", press: MENU_WORKS_BEHIND), appInFront: false, trustMenu: MENU_WORKS_BEHIND) {
+            case .menu: sent = true
+            case .realKeyboard: sent = (withRealCursor(raise: false) { pressKey("cmd+v") }) ?? false
+            case .sendKey: sent = pressKey("cmd+v")
+            }
+        } else {
+            sent = pressKey("cmd+v")
+        }
+        // Let the target app finish reading the pasteboard before restoring the user's previous clipboard contents.
+        Thread.sleep(forTimeInterval: 0.08)
+        return sent
+    }
+}
+
+/// Multi-tier keyboard injection: prefers zero-clipboard AX/Unicode injection and reserves paste-injection for huge blocks or fallback.
+func injectText(_ text: String, mode: InjectionMode = .auto, app: AXUIElement? = nil, element: AXUIElement? = nil, replace: Bool = false) -> (method: String, ok: Bool) {
+    switch mode {
+    case .ax:
+        if let app, axInject(app, element ?? focusedEl(app), text, replace: replace) { return ("ax", true) }
+        return ("ax", false)
+    case .unicode:
+        unicodeInject(text)
+        return ("unicode", true)
+    case .paste:
+        return ("paste", pasteInject(text, app: app))
+    case .auto:
+        if let app, axInject(app, element ?? focusedEl(app), text, replace: replace) { return ("ax", true) }
+        if text.utf16.count > 320, let app {
+            if pasteInject(text, app: app) { return ("paste", true) }
+        }
+        unicodeInject(text)
+        return ("unicode", true)
+    }
+}
+
+func typeText(_ s: String) { unicodeInject(s) }
 
 let KEYS: [String: CGKeyCode] = ["return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "escape": 53, "esc": 53,
     "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121, "forwarddelete": 117,
@@ -1287,32 +1517,21 @@ func handsOff(_ pid: pid_t) -> String? {
 // stdin closes (Jarvis quit or stopped it), Settings closes, or Accessibility is granted.
 
 enum Pal {
-    static func c(_ hex: Int) -> NSColor {
-        NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
+    static func c(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: alpha)
     }
-    static let bg = c(0x051214), panel = c(0x071a1c), ink = c(0xe8fffa), ink2 = c(0xb4d8d1)
-    static let line = c(0x1d4a48), lineHi = c(0x2f7c74), lineHot = c(0x4fbfa9), accent = c(0x78ffe2)
+    static let bg = c(0x0c081a, 0.94), panel = c(0x140f26, 0.94), ink = c(0xf6f2ff), ink2 = c(0xd4c8ee)
+    static let line = c(0x3a2860), lineHi = c(0x8b5cf6, 0.55), lineHot = c(0xc084fc, 0.8), accent = c(0xd8b4fe)
 }
 
-/// The onboarding's pixel frame: corners cut in two steps of `s` points (same polygon as .px in onboarding.css).
-func pixelPath(_ r: NSRect, _ s: CGFloat = 2) -> NSBezierPath {
-    let (x0, y0, x1, y1) = (r.minX, r.minY, r.maxX, r.maxY)
-    let pts: [(CGFloat, CGFloat)] = [
-        (x0 + 2 * s, y0), (x1 - 2 * s, y0), (x1 - 2 * s, y0 + s), (x1 - s, y0 + s), (x1 - s, y0 + 2 * s), (x1, y0 + 2 * s),
-        (x1, y1 - 2 * s), (x1 - s, y1 - 2 * s), (x1 - s, y1 - s), (x1 - 2 * s, y1 - s), (x1 - 2 * s, y1), (x0 + 2 * s, y1),
-        (x0 + 2 * s, y1 - s), (x0 + s, y1 - s), (x0 + s, y1 - 2 * s), (x0, y1 - 2 * s), (x0, y0 + 2 * s), (x0 + s, y0 + 2 * s),
-        (x0 + s, y0 + s), (x0 + 2 * s, y0 + s),
-    ]
-    let p = NSBezierPath()
-    p.move(to: NSPoint(x: pts[0].0, y: pts[0].1))
-    for q in pts.dropFirst() { p.line(to: NSPoint(x: q.0, y: q.1)) }
-    p.close()
-    return p
+/// Liquid Glass rounded path (matching the panel and onboarding cards).
+func pixelPath(_ r: NSRect, _ radius: CGFloat = 12) -> NSBezierPath {
+    NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
 }
 
-func drawFrame(_ r: NSRect, frame: NSColor, fill: NSColor, width: CGFloat = 2) {
-    frame.setFill(); pixelPath(r).fill()
-    fill.setFill(); pixelPath(r.insetBy(dx: width, dy: width)).fill()
+func drawFrame(_ r: NSRect, frame: NSColor, fill: NSColor, width: CGFloat = 1.5) {
+    frame.setFill(); pixelPath(r, 12).fill()
+    fill.setFill(); pixelPath(r.insetBy(dx: width, dy: width), max(2, 12 - width)).fill()
 }
 
 func guideEvent(_ o: [String: Any]) {
@@ -1639,6 +1858,22 @@ case "--self-test":
     check("the plan's window gone: that app's front window", currentWindow([pw(9, 7), pw(5, 1), pw(4, 1)], pinned: pw(2, 1))?.id == 5)
     check("the plan's window gone and none left: nothing", currentWindow([], pinned: pw(2, 1)) == nil)
     check("another app's windows are never taken", currentWindow([pw(9, 7), pw(8, 7)], pinned: pw(2, 1)) == nil)
+    // Keyboard injection engine checks: multi-line control keys, surrogate pairs never split, whitespace folding, clipboard preservation.
+    let multilineOps = tokenizeInjection("line1\r\nline2\tcol2", chunkSize: 18)
+    check("injection tokenizer splits newlines and tabs into virtual key ops", multilineOps == [.text(Array("line1".utf16)), .returnKey, .text(Array("line2".utf16)), .tabKey, .text(Array("col2".utf16))])
+    let boundaryEmoji = String(repeating: "a", count: 17) + "🚀" + "b"
+    let surrOps = tokenizeInjection(boundaryEmoji, chunkSize: 18)
+    check("injection tokenizer keeps UTF-16 surrogate pairs together at chunk boundaries", surrOps == [.text(Array(String(repeating: "a", count: 17).utf16)), .text(Array("🚀b".utf16))])
+    check("injection mode defaults safely to auto", InjectionMode.parse(nil) == .auto && InjectionMode.parse("unicode") == .unicode && InjectionMode.parse("paste") == .paste && InjectionMode.parse("bogus") == .auto)
+    check("normText collapses whitespace without regex overhead", normText("  hello   world \n ") == "hello world" && normText("plain single line") == "plain single line")
+    let testPb = NSPasteboard.withUniqueName()
+    defer { testPb.releaseGlobally() }
+    testPb.clearContents()
+    testPb.setString("user-clipboard-sentinel", forType: .string)
+    let injectedOk = withRestoredPasteboard("temp-injected-payload", testPb) {
+        testPb.string(forType: .string) == "temp-injected-payload"
+    }
+    check("withRestoredPasteboard temporarily swaps string and restores prior clipboard", injectedOk && testPb.string(forType: .string) == "user-clipboard-sentinel")
     exit(bad == 0 ? 0 : 1)
 
 case "trusted":
@@ -1680,6 +1915,7 @@ case "front":
         }
     }
     if !title.isEmpty { o["title"] = title }
+    if let sel = selectedTextOf(ax) { o["selected"] = sel }
     out(o)
 
 case "locate":
@@ -1746,11 +1982,16 @@ case "ui":
     guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to read other apps.") }
     guard args.count >= 2, let w = resolve(args[1]) else { fail("No matching window is open.") }
     let uiApp = axApp(w)
-    let items = walk(uiApp, w).map { $0.1 }
     // ui <target> controls: just the controls (to re-find ids before acting), without the page's text.
-    if args.count >= 3, args[2] == "controls" { out(["ok": true, "window": winInfo(w), "controls": items]) }
-    let scan = scanText(uiApp, w)
-    out(["ok": true, "window": winInfo(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""])
+    if args.count >= 3, args[2] == "controls" {
+        let items = walk(uiApp, w).map { $0.1 }
+        out(["ok": true, "window": winInfo(w), "controls": items])
+    }
+    let res = walkAndScan(uiApp, w, limit: 260, wantOn: true, wantOff: true)
+    let items = res.controls.map { $0.1 }
+    var resOut: [String: Any] = ["ok": true, "window": winInfo(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: res.scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: res.scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""]
+    if let sel = selectedTextOf(uiApp) { resOut["selection"] = sel }
+    out(resOut)
 
 case "locate-control":
     guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to read other apps.") }
@@ -1998,15 +2239,23 @@ case "act":
                 out(["ok": false, "error": "Step \(i + 1): the cursor isn't in a text field, so typing would go nowhere. \(tip)", "done": done])
             }
             let text = s["text"] as? String ?? "", into = focusedEl(app), before = into.flatMap { str($0, kAXValueAttribute) }
+            let mode = InjectionMode.parse(s["mode"] as? String)
             emitStep(i, "type", into, text: text)
-            typeText(text)
+            var inj = injectText(text, mode: mode, app: app, element: into, replace: false)
             // Typing the app dropped (some ignore keys sent in the background) must stop here: a following
             // Return would submit whatever the field held before. A field with no value to read back can't be
             // checked, so it's reported as unconfirmed instead of typed.
             var unconfirmed = false
             if !hidden, !text.isEmpty, into.map({ axRole($0) != "AXSecureTextField" && str($0, kAXSubroleAttribute) != "AXSecureTextField" }) ?? true {
-                Thread.sleep(forTimeInterval: 0.12)
-                let now = into.flatMap { str($0, kAXValueAttribute) }
+                Thread.sleep(forTimeInterval: inj.method == "ax" ? 0.02 : 0.06)
+                var now = into.flatMap { str($0, kAXValueAttribute) }
+                if mode == .auto, inj.method == "unicode", typeVerdict(before: before, now: now, text: text) == .dropped {
+                    // Fallback: clipboard-preserved paste injection when background Unicode event was ignored.
+                    _ = injectText(text, mode: .paste, app: app, element: into, replace: false)
+                    inj = ("paste", true)
+                    Thread.sleep(forTimeInterval: 0.05)
+                    now = into.flatMap { str($0, kAXValueAttribute) }
+                }
                 switch typeVerdict(before: before, now: now, text: text) {
                 case .dropped:
                     out(["ok": false, "error": "Step \(i + 1): typed, but the text field still shows \"\(qt((now ?? "").prefix(80)))\", so I stopped before the next step. Use {do:'fill', field, text} instead, or the open tool for a web address or a site's search results page.", "done": done])
@@ -2015,10 +2264,11 @@ case "act":
                 }
             }
             let canvas = into.flatMap { str($0, kAXValueAttribute) }.map(onlyInvisible) ?? false
-            done.append(hidden ? "typed text (the app doesn't show its fields, so check the result on screen)" : canvas ? "typed text (a page drawn without readable text, so check the result on screen)" : unconfirmed ? TYPED_UNCONFIRMED : "typed text")
+            done.append(hidden ? "injected text (\(inj.method); check the screen)" : canvas ? "injected text (canvas page; check the screen)" : unconfirmed ? TYPED_UNCONFIRMED : "injected text (\(inj.method))")
         case "fill":
             // A form field by its label, placeholder or id: put the cursor in it, replace its text, check it took.
             let text = s["text"] as? String ?? ""
+            let mode = InjectionMode.parse(s["mode"] as? String)
             var s = s
             if s["id"] == nil, let n = Int((s["field"] as? String ?? "").trimmingCharacters(in: .whitespaces)) { s["id"] = n }
             let name = (s["field"] as? String) ?? ""
@@ -2039,16 +2289,16 @@ case "act":
             let label = (info["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name
             emitStep(i, "fill", e, label: label, text: text)
             let isDate = ["AXDateField", "AXTimeField", "AXDateTimeArea"].contains(axRole(e))
-            func took(_ r: (ok: Bool, shows: String)) -> Bool {
+            func took(_ r: (ok: Bool, shows: String, method: String)) -> Bool {
                 guard r.ok else { return false }
                 let sh = r.shows.trimmingCharacters(in: .whitespacesAndNewlines)
                 if axRole(e) == "AXSecureTextField" || str(e, kAXSubroleAttribute) == "AXSecureTextField" { return sh.isEmpty || sh.count == text.count }
                 if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(axRole(e)) { return (sh.isEmpty && text.isEmpty) || fold(sh).contains(fold(text).prefix(40)) }
                 return true
             }
-            let busy = (ok: false, shows: "")
-            var r = inBackground && isDate ? withRealCursor { typeInto(app, e, text) } ?? busy : typeInto(app, e, text)
-            if inBackground, !userBusy, !took(r) { r = withRealCursor { typeInto(app, e, text) } ?? busy }
+            let busy = (ok: false, shows: "", method: "none")
+            var r = inBackground && isDate ? withRealCursor { typeInto(app, e, text, mode: mode) } ?? busy : typeInto(app, e, text, mode: mode)
+            if inBackground, !userBusy, !took(r) { r = withRealCursor { typeInto(app, e, text, mode: mode) } ?? busy }
             if userBusy || wrongFront != nil { break }
             if !r.ok { out(["ok": false, "error": "Step \(i + 1): couldn't put the cursor in \"\(qt(label))\", so nothing was typed.", "done": done]) }
             let shows = r.shows.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2196,6 +2446,17 @@ case "act":
             if pauseAfterClick(next: i + 1 < steps.count ? steps[i + 1]["do"] as? String : nil) { Thread.sleep(forTimeInterval: 0.3) }
             done.append("clicked at \(Int(x)),\(Int(y))")
             clickedSpot = true
+        case "menu":
+            guard let path = s["path"] as? String ?? s["text"] as? String, !path.isEmpty else {
+                out(["ok": false, "error": "Step \(i + 1): menu needs path (like \"File > Export...\").", "done": done])
+            }
+            emitStep(i, "menu", nil, label: path)
+            var okMenu = pressMenuPath(app, path)
+            if !okMenu && inBackground { okMenu = (withRealCursor { pressMenuPath(app, path) }) ?? false }
+            guard okMenu else {
+                out(["ok": false, "error": "Step \(i + 1): couldn't trigger menu item \"\(qt(path))\" in \(w.app).", "done": done])
+            }
+            done.append("menu \"\(path)\"")
         case "wait":
             let secs = min(5, (s["seconds"] as? Double) ?? 0.5)
             if let before = sigBefore, earlyWaits.contains(i) {
@@ -2217,15 +2478,43 @@ case "act":
         }
     }
     // A click or key may have changed the page: hand back what's there now, so no read_window round trip is needed.
-    let changing = steps.contains { ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set"].contains($0["do"] as? String ?? "") }
+    let changing = steps.contains { ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set", "menu"].contains($0["do"] as? String ?? "") }
     if changing {
         // After a switch to a window the plan opened, show that one while it is still open.
         let w2 = (switched ? windows().first { $0.id == w.id } : nil) ?? resolve(target) ?? w
         let app2 = w2.pid == w.pid ? app : axApp(w2)
-        let now = settle(app2, w2).map { $0.1 }
-        out(["ok": true, "done": done, "window": winInfo(w2), "controls": now, "texts": pageText(app2, w2, cap: 2000)])
+        _ = settle(app2, w2)
+        let res = walkAndScan(app2, w2, limit: 260, wantOn: true, wantOff: false)
+        out(["ok": true, "done": done, "window": winInfo(w2), "controls": res.controls.map { $0.1 }, "texts": pageText(app2, w2, cap: 2000, scan: res.scan)])
     }
     out(["ok": true, "done": done, "window": winInfo(w)])
+
+case "inject":
+    guard AXIsProcessTrusted() else { fail("Jarvis needs Accessibility permission to inject text into other apps.") }
+    guard args.count >= 2, let data = args[1].data(using: .utf8),
+          let spec = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { fail("usage: jarvis-hands inject '{\"text\":\"...\",\"target\":\"front\",\"mode\":\"auto\"}'") }
+    let text = spec["text"] as? String ?? ""
+    let target = (spec["window"] as? Int).map { "window:\($0)" } ?? (spec["app"] as? String).map { "app:\($0)" } ?? (spec["target"] as? String) ?? "front"
+    guard let w = resolve(target) else { fail("No matching window is open.") }
+    if let name = handsOff(w.pid) {
+        fail("Blocked for safety: I can inject or act elsewhere, but never inside \(name).")
+    }
+    let app = axApp(w)
+    bgWin = w; bgApp = app; bgPid = w.pid
+    guard bringToFront(w, app) else { fail("Couldn't bring \(w.app) forward.") }
+    let mode = InjectionMode.parse(spec["mode"] as? String)
+    let into = focusedEl(app)
+    let replace = (spec["replace"] as? Bool) == true
+    if replace { _ = pressKey("cmd+a") }
+    let res = injectText(text, mode: mode, app: app, element: into, replace: replace)
+    out(["ok": res.ok, "method": res.method, "window": winInfo(w), "chars": text.count])
+
+case "permissions":
+    out([
+        "ok": true,
+        "accessibility": AXIsProcessTrusted(),
+        "screenRecording": CGPreflightScreenCaptureAccess(),
+    ])
 
 case "guide":
     runGuide(Array(args.dropFirst()))

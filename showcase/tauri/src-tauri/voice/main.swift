@@ -248,7 +248,10 @@ final class AnalyzerRecognizer: Recognizer {
     private var ended = false, endWaiters: [CheckedContinuation<Void, Never>] = []
     private func waitForEnd() async {
         await withCheckedContinuation { c in
-            DispatchQueue.main.async { if self.ended { c.resume() } else { self.endWaiters.append(c) } }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { c.resume(); return }
+                if self.ended { c.resume() } else { self.endWaiters.append(c) }
+            }
         }
     }
 
@@ -656,10 +659,10 @@ final class Voice {
         guard asked != "auto" else { return resolveLang() }
         if #available(macOS 26, *), SpeechTranscriber.isAvailable {
             let want = Locale(identifier: asked)
-            Task {
+            Task { [weak self] in
                 let ok = await SpeechTranscriber.supportedLocale(equivalentTo: want) != nil
                 DispatchQueue.main.async {
-                    guard self.speechLang == asked else { return } // changed again while this was checked
+                    guard let self, self.speechLang == asked else { return } // changed again while this was checked
                     self.langOnAnalyzer = ok
                     if ok { _ = AnalyzerRecognizer.prepare(locale: want) } // fetch the model now, not on the first take
                     self.resolveLang()

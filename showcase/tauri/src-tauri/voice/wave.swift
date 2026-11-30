@@ -1,16 +1,26 @@
-// The listening indicator: a small pixel pill of voice bars that rides beside the cursor while ⌃⌥ is
-// talking, so nothing else pops up. Bars follow the mic level; after letting go they shrink to dots that
-// keep following and pulse until the sidekick starts answering (handoff), which then appears on that spot
-// and stays put. Never takes the mouse, follows the cursor across screens.
+// The listening indicator: a sleek translucent Liquid Glass pill of spectral voice bars that rides beside
+// the cursor while ⌃⌥ is talking, so nothing else pops up. Bars follow the mic level; after letting go
+// they shrink to softly pulsing orbs until the sidekick starts answering (handoff), which then appears on
+// that spot and stays put. Never takes the mouse, follows the cursor across screens.
 import AppKit
 import QuartzCore
 
 final class Wave {
-    private static let w: CGFloat = 50, h: CGFloat = 24, barW: CGFloat = 3, gap: CGFloat = 2.5, minH: CGFloat = 4, maxH: CGFloat = 16
+    private static let w: CGFloat = 56, h: CGFloat = 26, barW: CGFloat = 3, gap: CGFloat = 3, minH: CGFloat = 3.5, maxH: CGFloat = 16
     // Taller in the middle, and each bar wobbles at its own pace so it reads as a voice, not a meter.
-    private static let shape: [CGFloat] = [0.45, 0.7, 0.9, 1, 0.9, 0.7, 0.45]
+    private static let shape: [CGFloat] = [0.45, 0.72, 0.92, 1, 0.92, 0.72, 0.45]
     private static let speed: [Double] = [7.1, 9.3, 6.2, 8.4, 10.1, 7.7, 6.8]
     private static let phase: [Double] = [0, 1.7, 0.6, 2.9, 1.1, 2.2, 0.3]
+    // Spectral violet-magenta palette matching the 3D particle orb.
+    private static let barColors: [CGColor] = [
+        CGColor(srgbRed: 0.51, green: 0.55, blue: 0.97, alpha: 1),
+        CGColor(srgbRed: 0.66, green: 0.44, blue: 0.97, alpha: 1),
+        CGColor(srgbRed: 0.85, green: 0.52, blue: 0.99, alpha: 1),
+        CGColor(srgbRed: 0.96, green: 0.70, blue: 0.88, alpha: 1),
+        CGColor(srgbRed: 0.85, green: 0.52, blue: 0.99, alpha: 1),
+        CGColor(srgbRed: 0.66, green: 0.44, blue: 0.97, alpha: 1),
+        CGColor(srgbRed: 0.51, green: 0.55, blue: 0.97, alpha: 1),
+    ]
 
     private var panel: NSPanel
     private var bars: [CALayer]
@@ -37,7 +47,7 @@ final class Wave {
         let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = false
+        panel.hasShadow = true
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
@@ -47,29 +57,41 @@ final class Wave {
         panel.alphaValue = 0
         panel.setAccessibilityLabel("Jarvis is listening")
 
-        let view = NSView(frame: NSRect(origin: .zero, size: size))
-        view.wantsLayer = true
-        let root = view.layer!
+        let glass = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+        glass.material = .hudWindow
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        glass.appearance = NSAppearance(named: .darkAqua)
+        glass.wantsLayer = true
+
+        let root = glass.layer!
+        root.cornerRadius = Self.h / 2
+        if #available(macOS 10.15, *) { root.cornerCurve = .continuous }
+        root.masksToBounds = true
+        root.backgroundColor = CGColor(srgbRed: 0.08, green: 0.05, blue: 0.16, alpha: 0.62)
+
         let pill = CAShapeLayer()
-        pill.path = Self.pixelPill(CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5))
-        pill.fillColor = CGColor(srgbRed: 0x05 / 255, green: 0x12 / 255, blue: 0x14 / 255, alpha: 0.94)
-        pill.strokeColor = CGColor(srgbRed: 0x4f / 255, green: 0xbf / 255, blue: 0xa9 / 255, alpha: 1)
+        pill.path = CGPath(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5), cornerWidth: (Self.h - 1) / 2, cornerHeight: (Self.h - 1) / 2, transform: nil)
+        pill.fillColor = nil
+        pill.strokeColor = CGColor(srgbRed: 0.85, green: 0.71, blue: 1.0, alpha: 0.42)
         pill.lineWidth = 1
         root.addSublayer(pill)
+
         let host = CALayer()
         host.frame = root.bounds
-        host.shadowColor = CGColor(srgbRed: 0x78 / 255, green: 1, blue: 0xe2 / 255, alpha: 1)
-        host.shadowOpacity = 0.8
-        host.shadowRadius = 3
+        host.shadowColor = CGColor(srgbRed: 0.75, green: 0.52, blue: 0.99, alpha: 1)
+        host.shadowOpacity = 0.85
+        host.shadowRadius = 4
         host.shadowOffset = .zero
         root.addSublayer(host)
-        let bars: [CALayer] = (0 ..< Self.shape.count).map { _ in
+        let bars: [CALayer] = (0 ..< Self.shape.count).map { i in
             let b = CALayer()
-            b.backgroundColor = CGColor(srgbRed: 0x78 / 255, green: 1, blue: 0xe2 / 255, alpha: 1)
+            b.backgroundColor = Self.barColors[i]
+            b.cornerRadius = Self.barW / 2
             host.addSublayer(b)
             return b
         }
-        panel.contentView = view
+        panel.contentView = glass
         return (panel, bars)
     }
 
@@ -89,21 +111,6 @@ final class Wave {
             panel.orderFrontRegardless()
             panel.alphaValue = hidden ? 0 : 1
         }
-    }
-
-    /// The Jarvis pixel frame: corners cut in two 2-pt steps (same as the setup guide's .px boxes).
-    private static func pixelPill(_ r: CGRect) -> CGPath {
-        let s: CGFloat = 2, (x0, y0, x1, y1) = (r.minX, r.minY, r.maxX, r.maxY)
-        let pts: [(CGFloat, CGFloat)] = [
-            (x0 + 2 * s, y0), (x1 - 2 * s, y0), (x1 - 2 * s, y0 + s), (x1 - s, y0 + s), (x1 - s, y0 + 2 * s), (x1, y0 + 2 * s),
-            (x1, y1 - 2 * s), (x1 - s, y1 - 2 * s), (x1 - s, y1 - s), (x1 - 2 * s, y1 - s), (x1 - 2 * s, y1), (x0 + 2 * s, y1),
-            (x0 + 2 * s, y1 - s), (x0 + s, y1 - s), (x0 + s, y1 - 2 * s), (x0, y1 - 2 * s), (x0, y0 + 2 * s), (x0 + s, y0 + 2 * s),
-            (x0 + s, y0 + s), (x0 + 2 * s, y0 + s),
-        ]
-        let p = CGMutablePath()
-        p.addLines(between: pts.map { CGPoint(x: $0.0, y: $0.1) })
-        p.closeSubpath()
-        return p
     }
 
     /// Off while the notch capsule shows the listening instead (the page draws it there, not beside the cursor).
@@ -198,8 +205,8 @@ final class Wave {
                 let idle: CGFloat = still ? 0 : CGFloat(1 + sin(t * 3 + Double(i) * 0.9)) // a gentle breath while quiet
                 bh = Self.minH + idle + (Self.maxH - Self.minH) * min(1, level * 1.3) * Self.shape[i] * wob
             }
-            bh = max(Self.minH, (bh / 2).rounded() * 2) // whole 2-pt steps, like the pixel art
-            b.frame = CGRect(x: x0 + CGFloat(i) * (Self.barW + Self.gap), y: ((Self.h - bh) / 2).rounded(), width: Self.barW, height: bh)
+            bh = max(Self.minH, (bh * 2).rounded() / 2)
+            b.frame = CGRect(x: x0 + CGFloat(i) * (Self.barW + Self.gap), y: (Self.h - bh) / 2, width: Self.barW, height: bh)
             b.opacity = alpha
         }
         CATransaction.commit()

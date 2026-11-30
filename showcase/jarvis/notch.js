@@ -20,80 +20,68 @@
   if (typeof document === 'undefined' || !R) return;
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
-  // ---------- look ----------
-  const INK = '#dcfff6', ACCENT = '#78ffe2';
-  // The LED levels JARVIS is drawn in (12-sidekick.js), level 0 never drawn here: the capsule is the dark.
-  const PAL = [null, 'rgb(14,92,96)', 'rgb(40,196,184)', 'rgb(120,255,226)', 'rgb(230,255,250)'];
+  // ---------- look (Dark Liquid Glass + Particle Orb + Aurora Ribbon Wave) ----------
+  const INK = '#f4f0ff', ACCENT = '#b27bff';
+  const PAL = [null, 'rgb(72,38,128)', 'rgb(154,82,248)', 'rgb(224,126,255)', 'rgb(255,224,248)'];
   const L = PAL.length - 1;
   // Fillet where the capsule meets the top edge, flowing into the screen like the notch's own corners.
-  const FILLET = 9;
+  const FILLET = 10;
   // Compact: the notch plus a wing either side for the globe and the status. Open: wide enough to read.
-  const WING = 88, OPEN_W = 440, MAX_BODY = 7 * 20;
+  const WING = 92, OPEN_W = 448, MAX_BODY = 7 * 20;
   // Drop: the pill's height, and how far below the notch it floats.
-  // GAP is past the goo's reach, so the neck always breaks once the pill has settled.
-  const DROP_ROW = 40, GAP = 15;
+  const DROP_ROW = 42, GAP = 14;
 
   const css = `
-.nc { --ink: ${INK}; --ink-2: rgba(220,255,246,.62); --ink-3: rgba(220,255,246,.38); --accent: ${ACCENT};
+.nc { --ink: ${INK}; --ink-2: rgba(244,240,255,.72); --ink-3: rgba(214,202,248,.48); --accent: ${ACCENT};
   --w: 180px; --h: 32px; --r: 0px; --f: ${FILLET}px;
-  --y: 0px; --gl: .4; --gr: .4; --glow-a: #6fd6ff; --glow-b: #2a6bff;
+  --y: 0px; --gl: .45; --gr: .45; --glow-a: #c084fc; --glow-b: #6366f1;
   position: fixed; top: var(--y); left: 50%; z-index: 9; box-sizing: border-box; width: var(--w); height: var(--h);
   transform-origin: 50% 0;
-  /* Centred by its left edge (the host sets it from var(--w)), never a percentage translate: WebKit freezes those at
-     the size an animation started at, so it came out off-centre. Squash and hover scale are set by the frame loop for
-     the same reason (no animation handed to the GPU). */ background: #000; color: var(--ink); border-radius: 0 0 var(--r) var(--r);
-  font: 400 12.5px/20px "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace;
+  background: rgba(12, 9, 24, 0.84); color: var(--ink); border-radius: 0 0 var(--r) var(--r);
+  -webkit-backdrop-filter: blur(28px) saturate(185%); backdrop-filter: blur(28px) saturate(185%);
+  font: 400 13px/20px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
   pointer-events: none; visibility: hidden; contain: layout style;
   transition: --w .46s cubic-bezier(.22, 1, .36, 1), --h .4s cubic-bezier(.22, 1, .36, 1), --r .4s cubic-bezier(.22, 1, .36, 1),
     top .6s cubic-bezier(.3, 1.35, .5, 1), box-shadow .35s ease, --glow-a .6s ease, --glow-b .6s ease; }
-/* The size is animated through these (not width and height), so what's sized from them (the card, the glow's outline)
-   follows the shape frame by frame. */
 @property --w { syntax: '<length>'; inherits: true; initial-value: 180px; }
 @property --h { syntax: '<length>'; inherits: true; initial-value: 32px; }
 @property --r { syntax: '<length>'; inherits: true; initial-value: 0px; }
 .nc.on { visibility: visible; }
 .nc.hot { pointer-events: auto; cursor: default; }
-/* Folding back: no spring, it should look like it's being drawn in. */
 .nc.closing { transition: --w .34s cubic-bezier(.55, 0, .75, .2) .12s, --h .3s cubic-bezier(.5, 0, .7, .3), --r .3s ease-in,
   top .42s cubic-bezier(.6, 0, .8, .35) .08s; }
-/* Drop: a floating pill, no fillets (the neck joins it to the notch instead), a shadow to lift it off the page. */
 .nc.drop::before, .nc.drop::after { display: none; }
-.nc.drop { background: #000; border-radius: var(--r); }
-.nc.drop.compact, .nc.drop.full { box-shadow: 0 12px 32px rgba(0, 0, 0, .34), 0 2px 6px rgba(0, 0, 0, .3), 0 0 0 1px rgba(120, 190, 255, .07); }
+.nc.drop { background: linear-gradient(170deg, rgba(28, 22, 54, 0.78), rgba(11, 9, 22, 0.86)); border-radius: var(--r);
+  border: 1px solid rgba(192, 152, 255, 0.28); -webkit-backdrop-filter: blur(28px) saturate(185%); backdrop-filter: blur(28px) saturate(185%); }
+.nc.drop.compact, .nc.drop.full {
+  box-shadow: 0 18px 42px rgba(4, 2, 14, .56), 0 0 26px rgba(155, 86, 255, .22), inset 0 1px 0 rgba(255, 255, 255, .24); }
 .nc.drop.hot { cursor: pointer; }
 .nc.drop.full.hot { cursor: default; }
-/* Drop: the name on the left glow, the globe in the middle like a camera lens, the status on the right glow. */
 .nc.drop .nc-row { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; padding: 0 18px; }
 .nc.drop .nc-mark { justify-self: start; }
 .nc.drop .nc-status { justify-self: end; color: #fff; }
-/* The pill never changes shape: the reply and Allow prompts open in their own card. Closed, the card is the pill's
-   size, tucked under it; it slides down out of the pill as it widens and grows, and goes back up the same way. The
-   text keeps its final width, so it doesn't re-wrap while the card grows. */
 .nc.drop .nc-body { --cw: var(--w); top: 0; left: calc(50% - var(--cw) / 2); right: auto; width: var(--cw); padding: 14px 20px 16px;
   height: var(--row); overflow: hidden; box-sizing: border-box; opacity: 0;
-  background: #000; border-radius: 22px; pointer-events: none;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, .34), 0 2px 6px rgba(0, 0, 0, .3), 0 0 0 1px rgba(120, 190, 255, .07), inset 0 1px 0 rgba(255, 255, 255, .06);
+  background: linear-gradient(175deg, rgba(24, 18, 46, 0.82), rgba(11, 9, 22, 0.90));
+  -webkit-backdrop-filter: blur(30px) saturate(190%); backdrop-filter: blur(30px) saturate(190%);
+  border: 1px solid rgba(190, 150, 255, 0.24); border-radius: 22px; pointer-events: none;
+  box-shadow: 0 22px 54px rgba(4, 2, 14, .62), 0 0 28px rgba(139, 92, 246, .18), inset 0 1px 0 rgba(255, 255, 255, .22);
   transition: opacity .12s ease .2s, --cw .32s cubic-bezier(.4, 0, .2, 1), height .3s cubic-bezier(.4, 0, .2, 1), top .32s cubic-bezier(.4, 0, .2, 1); }
-.nc.drop.full .nc-body { --cw: var(--bw, 440px); top: calc(var(--row) + 8px); height: var(--bh, auto); opacity: 1; pointer-events: auto;
+.nc.drop.full .nc-body { --cw: var(--bw, 448px); top: calc(var(--row) + 8px); height: var(--bh, auto); opacity: 1; pointer-events: auto;
   transition: opacity .1s ease, --cw .44s cubic-bezier(.22, 1, .36, 1), height .4s cubic-bezier(.22, 1, .36, 1), top .52s cubic-bezier(.3, 1.25, .5, 1); }
 @property --cw { syntax: '<length>'; inherits: false; initial-value: 0px; }
-.nc.drop .nc-text { width: calc(var(--bw, 440px) - 40px + var(--sb)); }
-/* The pill (its black, glow and contents) stays above the card while it slides out from under it. */
+.nc.drop .nc-text { width: calc(var(--bw, 448px) - 40px + var(--sb)); }
 .nc.drop .nc-skin, .nc.drop .nc-row { z-index: 1; }
-.nc.drop .nc-skin { background: #000; }
-.nc.drop .nc-globe { width: 30px; height: 30px; border-radius: 50%; background: radial-gradient(circle, #0b1626 0, #000 72%);
-  box-shadow: 0 0 0 2px #070a12, 0 0 0 3.5px rgba(255, 255, 255, .08), inset 0 0 6px #000; }
+.nc.drop .nc-skin { background: transparent; }
+.nc.drop .nc-globe { width: 30px; height: 30px; border-radius: 50%; background: radial-gradient(circle, #180e30 0, #07050e 78%);
+  box-shadow: 0 0 0 1.5px rgba(196, 148, 255, 0.28), 0 0 14px rgba(168, 85, 247, 0.32), inset 0 0 6px #000; }
 
-/* The concave corners either side, so the capsule flows out of the top edge instead of sitting under it. */
 .nc::before, .nc::after { content: ""; position: absolute; top: 0; width: var(--f); height: var(--f); pointer-events: none; }
-.nc::before { right: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--f) - .5px), #000 var(--f)); }
-.nc::after { left: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--f) - .5px), #000 var(--f)); }
-/* The skin: light blooming in from both ends, and on the drop pill a glassy top highlight. */
+.nc::before { right: 100%; background: radial-gradient(circle at 0 100%, transparent calc(var(--f) - .5px), rgba(12, 9, 24, 0.88) var(--f)); }
+.nc::after { left: 100%; background: radial-gradient(circle at 100% 100%, transparent calc(var(--f) - .5px), rgba(12, 9, 24, 0.88) var(--f)); }
 .nc-skin { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity .3s ease .14s; }
 .nc.compact .nc-skin, .nc.full .nc-skin { opacity: 1; }
 .nc.closing .nc-skin { opacity: 0; transition: opacity .12s ease; }
-/* Notch style: the light fills the whole outline, the flares where it meets the top edge included (the skin reaches
-   over them and is cut to the outline: flares, sides, rounded bottom corners). Above the flares' own black. */
 .nc:not(.drop) .nc-skin { left: calc(-1 * var(--f)); right: calc(-1 * var(--f)); border-radius: 0; z-index: 1;
   -webkit-mask: radial-gradient(circle at 0 100%, transparent calc(var(--f) - .5px), #000 var(--f)) 0 0 / var(--f) var(--f) no-repeat,
     radial-gradient(circle at 100% 100%, transparent calc(var(--f) - .5px), #000 var(--f)) 100% 0 / var(--f) var(--f) no-repeat,
@@ -109,91 +97,81 @@
     radial-gradient(circle at 0 0, #000 calc(var(--r) - .5px), transparent var(--r)) calc(100% - var(--f)) 100% / var(--r) var(--r) no-repeat; }
 .nc:not(.drop) .nc-row, .nc:not(.drop) .nc-body { z-index: 2; }
 .nc.drop .nc-skin::after { content: ""; position: absolute; inset: 0; border-radius: inherit;
-  background: linear-gradient(to bottom, rgba(255, 255, 255, .08), rgba(255, 255, 255, 0) 45%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07); }
-.nc-glow { position: absolute; top: calc(var(--row) * -.55); height: calc(var(--row) * 2.1); width: calc(var(--row) * 3.2); border-radius: 50%;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--glow-a) 70%, #fff), var(--glow-a) 22%,
-    color-mix(in srgb, var(--glow-b) 70%, transparent) 50%, transparent 100%);
-  filter: blur(9px); --k: var(--gl); opacity: calc(.3 + var(--k) * .7); transform: scale(calc(.85 + var(--k) * .25)); }
+  background: linear-gradient(180deg, rgba(255, 255, 255, .14), rgba(168, 85, 247, .06) 35%, rgba(0, 0, 0, 0) 70%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18); }
+.nc-glow { position: absolute; top: calc(var(--row) * -.55); height: calc(var(--row) * 2.1); width: calc(var(--row) * 3.4); border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--glow-a) 72%, #fff), var(--glow-a) 24%,
+    color-mix(in srgb, var(--glow-b) 72%, transparent) 52%, transparent 100%);
+  filter: blur(11px); --k: var(--gl); opacity: calc(.34 + var(--k) * .66); transform: scale(calc(.86 + var(--k) * .26)); }
 .nc-glow.l { left: calc(var(--row) * -1.5); }
 .nc-glow.r { right: calc(var(--row) * -1.5); --k: var(--gr); }
 .nc:not(.drop) .nc-glow.l { left: calc(var(--f) - var(--row) * 1.5); }
 .nc:not(.drop) .nc-glow.r { right: calc(var(--f) - var(--row) * 1.5); }
-/* Each state has its colour: listening cyan, thinking indigo, responding blue, waiting for an OK a calm teal,
-   trouble amber. The colours ease from one to the next (registered properties, see @property below). */
-.nc[data-mode="listen"] { --glow-a: #7ff3ff; --glow-b: #1fa8ff; }
-.nc[data-mode="think"], .nc[data-mode="tool"] { --glow-a: #a9b6ff; --glow-b: #5a4dff; }
-.nc[data-mode="ask"] { --glow-a: #8ff5e0; --glow-b: #1fb5a0; }
-.nc[data-mode="error"] { --glow-a: #ffcf86; --glow-b: #ff6a2f; }
-@property --glow-a { syntax: '<color>'; inherits: true; initial-value: #6fd6ff; }
-@property --glow-b { syntax: '<color>'; inherits: true; initial-value: #2a6bff; }
-.nc-mark { flex: none; color: #fff; font: 800 15px/1 "Doto", "Martian Mono", "Jarvis Arabic", ui-monospace, monospace;
-  letter-spacing: .02em; text-shadow: 0 0 10px rgba(0, 30, 90, .55); white-space: nowrap; }
+.nc[data-mode="listen"] { --glow-a: #f472b6; --glow-b: #8b5cf6; }
+.nc[data-mode="think"], .nc[data-mode="tool"] { --glow-a: #c084fc; --glow-b: #4f46e5; }
+.nc[data-mode="ask"] { --glow-a: #a78bfa; --glow-b: #38bdf8; }
+.nc[data-mode="error"] { --glow-a: #ff8ba7; --glow-b: #f43f5e; }
+@property --glow-a { syntax: '<color>'; inherits: true; initial-value: #c084fc; }
+@property --glow-b { syntax: '<color>'; inherits: true; initial-value: #6366f1; }
+.nc-mark { flex: none; color: #fff; font: 700 13.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+  letter-spacing: .06em; text-shadow: 0 0 12px rgba(192, 132, 252, .65); white-space: nowrap; }
 .nc:not(.drop) .nc-globe { order: -1; }
 .nc:not(.drop) .nc-status { margin-left: auto; }
 .nc-row { position: absolute; left: 0; right: 0; top: 0; height: var(--row); display: flex; align-items: center; gap: 8px;
   padding: 0 16px 0 12px; box-sizing: border-box; opacity: 0; transition: opacity .18s ease .22s; }
 .nc.full .nc-row, .nc.compact .nc-row { opacity: 1; }
 .nc.closing .nc-row, .nc.closing .nc-body { opacity: 0; transition: opacity .1s ease; }
-/* desktop.html pins every canvas to the page's top-left (the sidekick's stage): not these. */
 .nc canvas { position: static; left: auto; top: auto; transform: none; will-change: auto; cursor: inherit; touch-action: auto; }
-.nc-globe { flex: none; width: 28px; height: 28px; image-rendering: pixelated; }
-.nc-status { flex: none; display: flex; align-items: center; gap: 8px; color: var(--ink); text-shadow: 0 0 10px rgba(0, 30, 90, .55); white-space: nowrap; max-width: 300px;
+.nc-globe { flex: none; width: 28px; height: 28px; }
+.nc-status { flex: none; display: flex; align-items: center; gap: 8px; color: var(--ink); text-shadow: 0 0 10px rgba(168, 85, 247, .5); white-space: nowrap; max-width: 300px;
   overflow: hidden; text-overflow: ellipsis; }
 .nc.full .nc-status { max-width: none; }
 .nc-label { display: inline-block; overflow: hidden; text-overflow: ellipsis; will-change: transform, opacity;
-  font-size: 11px; line-height: 1.3; letter-spacing: .04em; text-transform: uppercase; }
-/* The waveform and the lens ease in when they appear. */
+  font-size: 11px; font-weight: 500; line-height: 1.3; letter-spacing: .04em; text-transform: uppercase; color: #e9d5ff; }
 @keyframes nc-in { from { opacity: 0; transform: scaleX(.3); } }
 .nc[data-mode="listen"] .nc-wave, .nc[data-mode="talk"] .nc-wave { animation: nc-in .32s cubic-bezier(.2, .8, .2, 1); }
-/* The waveform: the agent's own voice while it speaks, the mic while it listens. */
-.nc-wave { display: none; width: 64px; height: 24px; }
+.nc-wave { display: none; width: 68px; height: 24px; }
 .nc[data-mode="listen"] .nc-wave, .nc[data-mode="talk"] .nc-wave { display: block; }
 .nc[data-mode="talk"] .nc-label, .nc.drop[data-mode="listen"] .nc-label { display: none; }
-/* Liquid: while it pours out of the notch or melts back in, a bridge of liquid glass (the goo layer below) joins the
-   capsule to the notch; the capsule stays solid, its contents come in once it has split off. */
 .nc.drop.liquid .nc-row, .nc.drop.liquid .nc-skin { opacity: 0; transition: opacity .12s ease; }
-.nc.drop.liquid { box-shadow: none !important; }
+.nc.drop.liquid { box-shadow: none !important; border-color: transparent !important; }
 .nc.drop .nc-skin, .nc.drop .nc-row { transition: opacity .16s ease; }
 .nc-goo { position: fixed; top: 0; left: 0; width: 760px; height: 140px; z-index: 8; pointer-events: none; display: none; }
 .nc-goo .g-layer { position: absolute; inset: 0; }
 .nc-goo .g-fill { filter: url(#nc-fill-f); }
 .nc-goo .g-rim, .nc-goo .g-drop { display: none !important; }
-.nc-goo i { position: absolute; display: block; background: #000; }
+.nc-goo i { position: absolute; display: block; background: #0c0918; }
 .nc-goo .g-notch { border-radius: 0 0 14px 14px; }
 .nc-goo .g-drop { border-radius: 50%; }
 .nc-goo .g-tongue { border-radius: 0 0 50% 50% / 0 0 16px 16px; }
-.nc[data-mode="error"] .nc-status { color: #ffcf8a; }
+.nc[data-mode="error"] .nc-status { color: #ff9ec7; }
 .nc-body { position: absolute; left: 0; right: 0; top: var(--row); padding: 2px 20px 16px; box-sizing: border-box; opacity: 0;
   transition: opacity .2s ease .18s; }
-/* Words show the frame they arrive: no fade on the way in. */
 .nc.full .nc-body { opacity: 1; transition: opacity 0s; }
-/* Notch style: the reply is inside the shape, so it's cut to the shape while it grows and shrinks. */
 .nc:not(.drop) .nc-body { clip-path: inset(0 0 max(0px, calc(100% - var(--h) + var(--row))) 0); }
-.nc:not(.drop) .nc-text { width: calc(var(--bw, 440px) - 40px + var(--sb)); }
-/* The scrollbar has its own lane in the card's right margin (--sb wide), so it never sits over the words, whether the
-   system draws it over the content (macOS's default) or beside it; the words keep the same width either way. */
+.nc:not(.drop) .nc-text { width: calc(var(--bw, 448px) - 40px + var(--sb)); }
 .nc-text { --sb: 12px; margin: 0 calc(-1 * var(--sb)) 0 0; padding-right: var(--sb); box-sizing: border-box; scrollbar-gutter: stable;
   max-height: ${MAX_BODY}px; overflow: hidden auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink);
-  scrollbar-width: thin; scrollbar-color: rgba(120,255,226,.35) transparent;
+  scrollbar-width: thin; scrollbar-color: rgba(178,123,255,.4) transparent;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%); }
-/* Long replies scroll (wheel or trackpad); the edges fade only where there's more to see. */
 .nc-text::-webkit-scrollbar { width: 6px; }
-.nc-text::-webkit-scrollbar-thumb { background: rgba(120,255,226,.35); border-radius: 3px; }
+.nc-text::-webkit-scrollbar-thumb { background: rgba(178,123,255,.4); border-radius: 3px; }
 .nc-text::-webkit-scrollbar-track { background: transparent; }
 .nc-text.top { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent 100%); }
 .nc-text.end { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px); }
 .nc-text.short, .nc-text.top.end { -webkit-mask-image: none; }
 .nc-heard { color: var(--ink-3); }
-/* Each line is its own paragraph with its own direction (Arabic and Hebrew run right to left, in the Arabic font). */
-.nc-line:dir(rtl) { font-family: "Jarvis Arabic RTL", "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; }
+.nc-line:dir(rtl) { font-family: "Jarvis Arabic RTL", -apple-system, BlinkMacSystemFont, sans-serif; }
 .nc-choices { display: flex; gap: 8px; margin-top: 12px; }
-.nc-choices button { font: inherit; letter-spacing: inherit; border-radius: 999px; padding: 4px 14px; cursor: pointer;
-  border: 1px solid rgba(120,255,226,.45); background: transparent; color: var(--ink); }
-.nc-choices button:first-child { background: var(--accent); border-color: var(--accent); color: #000; }
+.nc-choices button { font: 600 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif; letter-spacing: .01em; border-radius: 999px; padding: 7px 16px; cursor: pointer;
+  border: 1px solid rgba(192,152,255,.35); background: rgba(255,255,255,.06); color: var(--ink); transition: transform .12s ease, background .15s ease, box-shadow .15s ease; }
+.nc-choices button:hover { background: rgba(178,123,255,.18); }
+.nc-choices button:first-child { background: linear-gradient(135deg, #a855f7, #6d4aff); border-color: rgba(255,255,255,.28); color: #fff;
+  box-shadow: 0 0 18px rgba(168,85,247,.42); }
+.nc-choices button:first-child:hover { filter: brightness(1.08); }
 .nc-choices button.sel { outline: 2px solid var(--ink); outline-offset: 2px; }
 .nc-choices button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.nc-keys { align-self: center; margin-left: auto; color: var(--ink-3); }
+.nc-keys { align-self: center; margin-left: auto; color: var(--ink-3); font-family: "Martian Mono", "Jarvis Arabic", ui-monospace, monospace; }
 @media (prefers-reduced-motion: reduce) {
   .nc, .nc.closing { transition: opacity .18s ease; }
   .nc-goo { display: none !important; }
@@ -499,7 +477,16 @@
     jst.brow = st.mode === 'think' || st.mode === 'tool' ? 'raised' : null;
     const k = { put, L, th: () => 0 };
     const person = R.people?.[st.look];
-    // The lens shows whoever was picked: a person (head and shoulders), else JARVIS's globe (the blob only without jarvis.js).
+    const vec = person?.renderCanvas ? person : (!st.look || st.look === 'jarvis') && R.jarvis?.renderCanvas ? R.jarvis : null;
+    if (vec) {
+      const sz = drop() ? 30 : 28, dpr = devicePixelRatio || 1;
+      if (globe.width !== sz * dpr) { globe.width = sz * dpr; globe.height = sz * dpr; }
+      gctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      gctx.clearRect(0, 0, sz, sz);
+      vec.renderCanvas(gctx, sz / 2, sz / 2, sz * 0.4, jst, { reduced: reduced(), noShadow: true, noGlow: true });
+      return;
+    }
+    // Character look (or standalone fallback without jarvis.js):
     if (person) person.body(k, CELLS / 2 - 0.5, CELLS / 2 + 3, 10, jst);
     else if (R.jarvis) R.jarvis.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
     else blob(put, jst);
@@ -531,14 +518,12 @@
   const wv = new Float32Array(PTS), wv2 = new Float32Array(PTS);
   let wpeak = 0.2;
   const drawWave = (t) => {
-    const dpr = devicePixelRatio || 1, W = 64, H = 24;
+    const dpr = devicePixelRatio || 1, W = 68, H = 24;
     if (wave.width !== W * dpr) { wave.width = W * dpr; wave.height = H * dpr; }
     wctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     wctx.clearRect(0, 0, W, H);
     const smp = R.voiceOut?.samples?.();
     if (smp) {
-      // The real thing: the voice's last few milliseconds, each slice's strongest swing (sign kept), auto-gained
-      // so quiet and loud speech both fill the slot, eased frame to frame so it flows instead of flickering.
       const seg = Math.floor(smp.length / PTS);
       let pk = 0;
       for (let i = 0; i < PTS; i++) {
@@ -547,20 +532,17 @@
         wv2[i] = m; pk = Math.max(pk, Math.abs(m));
       }
       wpeak += (Math.max(0.1, pk) - wpeak) * (pk > wpeak ? 0.2 : 0.04);
-      // Neighbours blended in, then eased toward: it flows like a wave instead of flickering sample to sample.
       for (let i = 0; i < PTS; i++) {
         const v = (wv2[Math.max(0, i - 1)] + 2 * wv2[i] + wv2[Math.min(PTS - 1, i + 1)]) / 4 / wpeak;
         wv[i] += (v - wv[i]) * 0.3;
       }
     } else {
-      // Listening: no samples from the mic here, so a wave whose height is the mic's level.
-      const a = st.mode === 'listen' ? 0.15 + st.mic * 0.85 : 0;
+      const a = st.mode === 'listen' ? 0.18 + st.mic * 0.82 : 0;
       for (let i = 0; i < PTS; i++) {
-        const x = i / PTS, target = a * (0.6 * Math.sin(x * 13 + t * 7.3) + 0.4 * Math.sin(x * 29 - t * 11.1));
+        const x = i / PTS, target = a * (0.62 * Math.sin(x * 12 + t * 7.1) + 0.38 * Math.sin(x * 26 - t * 10.6));
         wv[i] += (target - wv[i]) * 0.3;
       }
     }
-    // Pinned to the middle line at both ends (a Hann taper), so it reads as one wave and not a cut-off clip.
     const pt = (i, k) => [(i / (PTS - 1)) * W, H / 2 - wv[i] * k * (H / 2 - 2) * Math.sin(Math.PI * i / (PTS - 1)) ** 2];
     const path = (k) => {
       wctx.beginPath();
@@ -570,10 +552,11 @@
       wctx.lineTo(x0, y0);
     };
     wctx.lineCap = 'round'; wctx.lineJoin = 'round';
-    // An echo underneath, flipped and dim, then the glow, then a bright core.
-    path(-0.55); wctx.strokeStyle = 'rgba(70, 140, 255, .35)'; wctx.lineWidth = 1.2; wctx.shadowBlur = 0; wctx.stroke();
-    path(1); wctx.strokeStyle = 'rgba(80, 170, 255, .55)'; wctx.lineWidth = 3.2; wctx.shadowColor = '#3d8bff'; wctx.shadowBlur = 8; wctx.stroke();
-    path(1); wctx.strokeStyle = '#e9fbff'; wctx.lineWidth = 1.3; wctx.shadowBlur = 0; wctx.stroke();
+    // Translucent layered aurora wave ribbons matching Reference Image 2.
+    path(-0.6); wctx.strokeStyle = 'rgba(139, 92, 246, .42)'; wctx.lineWidth = 1.4; wctx.shadowBlur = 0; wctx.stroke();
+    path(0.65); wctx.strokeStyle = 'rgba(236, 72, 153, .38)'; wctx.lineWidth = 2.0; wctx.shadowBlur = 0; wctx.stroke();
+    path(1); wctx.strokeStyle = 'rgba(216, 180, 254, .75)'; wctx.lineWidth = 3.2; wctx.shadowColor = '#c084fc'; wctx.shadowBlur = 10; wctx.stroke();
+    path(1); wctx.strokeStyle = '#fff5fc'; wctx.lineWidth = 1.3; wctx.shadowBlur = 0; wctx.stroke();
   };
 
   const frame = (now) => {

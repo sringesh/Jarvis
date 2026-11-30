@@ -19,35 +19,31 @@
   };
   if (typeof document === 'undefined') return;
 
-  const LINE = 18, LINES = 5;
+  const LINE = 19, LINES = 5;
   const css = `
-.ab { --ink: #e8fffa; --ink-2: #b4d8d1; --ink-3: #8ab8b0; --accent: #78ffe2; --line-hi: #2f7c74; --line-hot: #4fbfa9; --s: 2px;
-  --notch: polygon(
-    calc(var(--s) * 2) 0, calc(100% - var(--s) * 2) 0, calc(100% - var(--s) * 2) var(--s), calc(100% - var(--s)) var(--s),
-    calc(100% - var(--s)) calc(var(--s) * 2), 100% calc(var(--s) * 2), 100% calc(100% - var(--s) * 2),
-    calc(100% - var(--s)) calc(100% - var(--s) * 2), calc(100% - var(--s)) calc(100% - var(--s)),
-    calc(100% - var(--s) * 2) calc(100% - var(--s)), calc(100% - var(--s) * 2) 100%, calc(var(--s) * 2) 100%,
-    calc(var(--s) * 2) calc(100% - var(--s)), var(--s) calc(100% - var(--s)), var(--s) calc(100% - var(--s) * 2),
-    0 calc(100% - var(--s) * 2), 0 calc(var(--s) * 2), var(--s) calc(var(--s) * 2), var(--s) var(--s), calc(var(--s) * 2) var(--s));
-  position: fixed; left: 0; top: 0; z-index: 6; width: 320px; max-width: calc(100vw - 16px); box-sizing: border-box; padding: 2px;
-  background: var(--line-hot); color: #051214; clip-path: var(--notch); cursor: text; will-change: transform;
-  opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .14s cubic-bezier(.2, .8, .2, 1), visibility 0s .14s; }
-.ab.on { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .14s cubic-bezier(.2, .8, .2, 1); }
-.ab-in { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; background: rgba(5, 18, 20, .97); color: var(--ink); clip-path: var(--notch); }
-.ab-mark { flex: none; width: 6px; height: 6px; margin-top: 6px; background: var(--accent); box-shadow: 0 0 6px var(--accent); }
-.ab-in .ab-text { display: block; flex: 1; min-width: 0; height: 18px; box-sizing: border-box; margin: 0; padding: 0; border: 0; border-radius: 0;
+.ab { --ink: #f5f0ff; --ink-2: #cfc4e8; --ink-3: #9b8ec0; --accent: #b27bff; --line-hi: rgba(180,138,255,.32); --line-hot: rgba(196,154,255,.45);
+  position: fixed; left: 0; top: 0; z-index: 6; width: 328px; max-width: calc(100vw - 16px); box-sizing: border-box;
+  border-radius: 16px; border: 1px solid var(--line-hot);
+  background: linear-gradient(168deg, rgba(28, 22, 52, 0.80), rgba(12, 10, 24, 0.88));
+  -webkit-backdrop-filter: blur(26px) saturate(185%); backdrop-filter: blur(26px) saturate(185%);
+  box-shadow: 0 18px 42px rgba(4, 2, 14, 0.56), 0 0 24px rgba(155, 86, 255, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  color: var(--ink); cursor: text; will-change: transform, opacity;
+  opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .16s cubic-bezier(.2, .8, .2, 1), visibility 0s .16s; }
+.ab.on { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .16s cubic-bezier(.2, .8, .2, 1); }
+.ab-in { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-radius: inherit; background: transparent; color: var(--ink); }
+.ab-mark { flex: none; width: 7px; height: 7px; border-radius: 50%; background: linear-gradient(135deg, #f472b6, #a855f7); box-shadow: 0 0 10px rgba(192, 132, 252, 0.85); }
+.ab-in .ab-text { display: block; flex: 1; min-width: 0; height: 19px; box-sizing: border-box; margin: 0; padding: 0; border: 0; border-radius: 0;
   resize: none; overflow-x: hidden; overflow-y: hidden; overflow-wrap: anywhere; overscroll-behavior: contain;
   scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; appearance: none; -webkit-appearance: none;
-  background-color: transparent; color: var(--ink); caret-color: var(--accent);
-  font: 500 13.5px/18px "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; cursor: text; }
+  background-color: transparent; color: var(--ink); caret-color: #d8b4fe;
+  font: 500 13.5px/19px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Martian Mono", "Jarvis Arabic", system-ui, sans-serif; cursor: text; }
 /* Focus shows as the caret. The see-through outline is the ring forced-colours modes draw instead. */
 .ab-in .ab-text:focus-visible { outline: 2px solid transparent; outline-offset: 0; }
 .ab-in .ab-text::placeholder { color: var(--ink-3); opacity: 1; }
-/* 12.5px, as in the capsule: at 13.5px the dots under a final ي fall outside the 18px line and are cut off. */
-.ab-in .ab-text:dir(rtl) { font-size: 12.5px; font-family: "Jarvis Arabic RTL", "Martian Mono", "Jarvis Arabic", ui-monospace, Menlo, monospace; }
-.ab-in .ab-text::selection { background: #1f5f58; color: #e8fffa; }
+.ab-in .ab-text:dir(rtl) { font-size: 13px; font-family: "Jarvis Arabic RTL", -apple-system, BlinkMacSystemFont, sans-serif; }
+.ab-in .ab-text::selection { background: rgba(154, 82, 248, 0.42); color: #ffffff; }
 @media (prefers-reduced-motion: reduce) { .ab, .ab.on { transition: none; } }
-@media (forced-colors: active) { .ab { clip-path: none; padding: 0; border: 2px solid CanvasText; } .ab-in { clip-path: none; } .ab-mark { background: CanvasText; box-shadow: none; } }
+@media (forced-colors: active) { .ab { padding: 0; border: 2px solid CanvasText; } .ab-mark { background: CanvasText; box-shadow: none; } }
 `;
   const style = document.createElement('style');
   style.textContent = css;

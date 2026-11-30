@@ -9,7 +9,7 @@
   // pauses (a tool running) don't count; it eases back after a reply with none late. Elsewhere it stays LEAD.
   const ADAPT = !!window.JARVIS_LINUX, MAX_LEAD = 1, JITTER = 0.5;
   let lead = LEAD, late = false;
-  let ac = null, out = null, meter = null, buf = null, id = null, endAt = 0, live = [], lv = 0;
+  let ac = null, out = null, fxIn = null, fxNodes = [], look = 'jarvis', meter = null, buf = null, id = null, endAt = 0, live = [], lv = 0;
   // How fast the voice talks (characters a second), learned from each whole reply: its audio length against how much
   // text it said. Drawings pace their marks to it (ink.js).
   let rate = 15, secs = 0;
@@ -21,6 +21,46 @@
   let sched = []; // the reply's chunks: [start, duration]
   const isOver = (x) => { over.add(x); if (over.size > 20) over.delete(over.values().next().value); };
 
+  const rebuildFx = () => {
+    if (!ac || !out || !meter) return;
+    try { out.disconnect(); } catch {}
+    for (const n of fxNodes) { try { n.disconnect(); } catch {} }
+    fxNodes = [];
+    if (typeof ac.createBiquadFilter !== 'function') { out.connect(meter); fxIn = out; return; }
+    if (look === 'hal') {
+      // Deep, warm, measured ship-board baritone resonance for HAL 9000.
+      const low = ac.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 165; low.gain.value = 4.5;
+      const hi = ac.createBiquadFilter(); hi.type = 'highshelf'; hi.frequency.value = 4600; hi.gain.value = -2.8;
+      out.connect(low); low.connect(hi); hi.connect(meter);
+      fxNodes = [low, hi];
+    } else if (look === 'tars' && typeof ac.createDelay === 'function') {
+      // Dry, crisp metallic robotic grill resonance matching TARS in Interstellar.
+      const mid = ac.createBiquadFilter(); mid.type = 'peaking'; mid.frequency.value = 1350; mid.Q.value = 1.4; mid.gain.value = 3.2;
+      const dry = ac.createGain(); dry.gain.value = 0.84;
+      const delay = ac.createDelay(0.05); delay.delayTime.value = 0.0075;
+      const wet = ac.createGain(); wet.gain.value = 0.27;
+      const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 4800;
+      out.connect(mid);
+      mid.connect(dry); dry.connect(lp);
+      mid.connect(delay); delay.connect(wet); wet.connect(lp);
+      lp.connect(meter);
+      fxNodes = [mid, dry, delay, wet, lp];
+    } else if (look === 'chitti' && typeof ac.createDelay === 'function') {
+      // Punchy cybernetic charisma & subtle chrome harmonic edge for Chitti.
+      const low = ac.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 145; low.gain.value = 2.0;
+      const pres = ac.createBiquadFilter(); pres.type = 'peaking'; pres.frequency.value = 2650; pres.Q.value = 1.2; pres.gain.value = 2.6;
+      const delay = ac.createDelay(0.05); delay.delayTime.value = 0.0042;
+      const wet = ac.createGain(); wet.gain.value = 0.14;
+      out.connect(low); low.connect(pres);
+      pres.connect(meter);
+      pres.connect(delay); delay.connect(wet); wet.connect(meter);
+      fxNodes = [low, pres, delay, wet];
+    } else {
+      out.connect(meter);
+    }
+    fxIn = out;
+  };
+
   const ctx = () => {
     if (!ac) {
       // Fish sends 44.1 kHz; a context at the same rate avoids resampling every chunk (older WebKit can't set it).
@@ -28,7 +68,7 @@
       try { ac = new AudioContext({ sampleRate: 44100, latencyHint: 'interactive' }); } catch { ac = new AudioContext({ latencyHint: 'interactive' }); }
       out = ac.createGain();
       meter = ac.createAnalyser(); meter.fftSize = 512; buf = new Float32Array(meter.fftSize);
-      out.connect(meter); meter.connect(ac.destination);
+      rebuildFx(); meter.connect(ac.destination);
     }
     if (ac.state !== 'running') ac.resume().catch(() => {});
     return ac;
@@ -55,7 +95,10 @@
     const a = ctx();
     if (m.id !== id) { stop(); id = m.id; secs = 0; sched = []; if (!late) lead = Math.max(LEAD, lead * 0.75); late = false; }
     const b = pcm(m.pcm, m.rate || 44100), s = a.createBufferSource();
-    s.buffer = b; s.connect(out);
+    const pitch = look === 'hal' ? 0.94 : look === 'tars' ? 0.98 : 1;
+    s.buffer = b;
+    if (s.playbackRate) s.playbackRate.value = pitch;
+    s.connect(fxIn || out);
     const now = a.currentTime;
     // A new reply fades in over 30 ms (a replaced reply's tail never plays at full level).
     if (!live.length) { out.gain.cancelScheduledValues(now); out.gain.setValueAtTime(0, now); out.gain.linearRampToValueAtTime(1, now + 0.03); }
@@ -63,12 +106,14 @@
     let cushion = LEAD;
     if (ADAPT && gap > 0 && gap < JITTER) { late = true; lead = Math.min(MAX_LEAD, lead * 2); cushion = lead; }
     const at = Math.max(endAt, now + cushion);
-    s.start(at); endAt = at + b.duration; secs += b.duration; sched.push([at, b.duration]);
+    const dur = b.duration / pitch;
+    s.start(at); endAt = at + dur; secs += dur; sched.push([at, dur]);
     live.push(s);
     s.onended = () => { live = live.filter((x) => x !== s); };
   };
 
   R.voiceOut = {
+    setLook(l) { const n = String(l || 'jarvis'); if (n !== look) { look = n; rebuildFx(); } },
     handle(m) {
       if (m.stop) return stop();
       if ('feel' in m) {

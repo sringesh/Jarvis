@@ -88,8 +88,9 @@
       let end = i, lastSpace = -1;
       while (end < n && text[end] !== '\n' && end - i < cols) { if (text[end] === ' ') lastSpace = end; end++; }
       if (end < n && text[end] !== '\n' && end - i >= cols && lastSpace > i) end = lastSpace;
-      // Never cut an emoji (a surrogate pair) across two lines.
+      // Never cut an emoji surrogate pair or combining Indic/Tamil vowel sign across two lines.
       else if (end < n && end > i + 1 && /[\ud800-\udbff]/.test(text[end - 1])) end--;
+      else while (end < n && end > i + 1 && /\p{M}/u.test(text[end])) end--;
       lines.push({ start: i, s: text.slice(i, end) });
       if (end >= n) break;
       i = text[end] === ' ' || text[end] === '\n' ? end + 1 : end;
@@ -390,10 +391,10 @@
       k.appear(entrance(), x, y);
     };
     const MAX_COLS = 38, MAX_LINES = 7, THINK_COLS = 28, THINK_LINES = 1, METER = 7;
-    // Bubble text: Martian Mono (0.7 em per letter), sized to the bubble's line grid.
+    // Bubble text: clean UI sans / mono metrics, sized to the bubble's line grid.
     const fontPx = (t) => Math.round(CH * t * 0.64 * 2) / 2;
     const colW = (t) => fontPx(t) * 0.7 + 0.35;
-    const TEXT_INK = '#dcfff6', TEXT_ACCENT = '#78ffe2';
+    const TEXT_INK = '#f4f0ff', TEXT_ACCENT = '#d4b3ff';
     const T = () => clamp(k.P * 0.42, 1.4, 2.4);
     const G = R.glass;
     // Padding inside a bubble. The thinking tag is slim, one line, with its three dots before the words.
@@ -445,6 +446,8 @@
         k.S('pop');
       }
       b.mood = opts.mood ?? null;
+      if (k.look === 'tars' && kind === 'speech') b.speed = 54;
+      b.halAudio = false;
       // point: hand target in body radii (e.g. [0.3, -1.6] points up) held while the bubble is open.
       b.point = opts.point ?? null;
       if (b.mood === 'happy') face.set('happy', 0.9);
@@ -481,11 +484,13 @@
         return { cols, rows, maxRows: MAX_LINES, w: Math.max(cols * colW(t), footW), h: rows * CH * t + meter + footH(bb) };
       }
       const shownLines = bb.lines.filter((l) => l.start < Math.max(1, bb.shown) || l === bb.lines[0]);
+      if (k.look === 'hal' && bb.kind === 'speech' && bb.mood !== 'concerned' && (R.voiceOut?.playing?.() || bb.halAudio)) bb.halAudio = true;
+      const halCompact = k.look === 'hal' && bb.kind === 'speech' && !bb.expanded && bb.halAudio && bb.lines.length > 1;
       let cols = 4;
       for (const l of (bb.expanded ? bb.lines : shownLines)) cols = Math.max(cols, Math.min(l.s.length, maxCols));
       if (bb.lines.length > 1) cols = Math.max(cols, Math.min(maxCols, 18));
-      const rows = clamp(bb.expanded ? bb.lines.length : shownLines.length, 1, maxRows);
-      return { cols, rows, maxRows, w: cols * colW(t) + dotsDx(bb), h: rows * CH * t };
+      const rows = halCompact ? 1 : clamp(bb.expanded ? bb.lines.length : shownLines.length, 1, maxRows);
+      return { cols, rows, maxRows: halCompact ? 1 : maxRows, w: cols * colW(t) + dotsDx(bb), h: rows * CH * t };
     };
 
     const step = (bb, dt, env) => {
@@ -623,12 +628,16 @@
         });
       }
       const tail = speechTail > 0.05 ? { side, at: across ? tip[0] : tip[1], to: tip, w: 14 * speechTail } : null;
-      G.chrome(ctx, f.x, f.y, f.w, f.h, { tail });
+      const edgeAccent = k.look === 'hal' ? '#ef4444' : k.look === 'tars' ? '#f59e0b' : k.look === 'chitti' ? '#38bdf8' : undefined;
+      G.chrome(ctx, f.x, f.y, f.w, f.h, { tail, ...(edgeAccent ? { edge: edgeAccent } : {}) });
+      if (k.look === 'tars' && bb.kind === 'speech' && !bb.input && f.w > 108 && bb.pop.x > 0.85) {
+        G.typed(ctx, 'TARS // H:75%', f.x + f.w - 88, f.y + 8, `600 9px ${G.MONO}`, '#f59e0b');
+      }
       // A light running along the top edge while words arrive or it waits for typing.
       const streaming = bb.kind !== 'thought' && (bb.shown < bb.text.length || (bb.input?.focused && !bb.input.processing && !bb.closing));
       if (streaming && f.w > 40) {
         const run = f.w - 32, u = pen.reduced ? 0.4 : (now * 0.8) % 1;
-        ctx.save(); ctx.shadowColor = G.rgba(G.ACC, 0.8); ctx.shadowBlur = 6; ctx.fillStyle = G.HOT;
+        ctx.save(); ctx.shadowColor = edgeAccent ?? G.rgba(G.ACC, 0.8); ctx.shadowBlur = 6; ctx.fillStyle = edgeAccent ?? G.HOT;
         ctx.fillRect(f.x + 8 + run * u, f.y - 0.25, 16, 1.5); ctx.restore();
       }
       // Thinking: three small squares, one lit at a time; before the words when there are any.
@@ -715,21 +724,21 @@
         let f = fonts.get(st);
         if (!f) {
           const w = st & (md?.BOLD ?? 0) ? 700 : base, it = st & (md?.ITAL ?? 0) ? 'italic ' : '';
-          f = `${it}${w} ${fpx}px "Martian Mono", "Jarvis Arabic", Menlo, ui-monospace, monospace`; fonts.set(st, f);
+          f = `${it}${w} ${fpx}px "Martian Mono", "Jarvis Arabic", "Tamil Sangam MN", "Kohinoor Tamil", Menlo, ui-monospace, monospace`; fonts.set(st, f);
         }
         return f;
       };
       let curFont = '';
       tctx.textBaseline = 'middle'; tctx.textAlign = 'left';
       const ink = dim ? css(PAL[L - 2], 0.9) : TEXT_INK, accent = dim ? ink : TEXT_ACCENT;
+      const COMPLEX_SCRIPT = /[\u0900-\u0DFF\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF]/;
       for (let li = first; li <= last; li++) {
         const line = lines[li], cy = (li - s0 + 0.5) * lh;
         // Lines scrolling past the top or bottom fade out instead of being cut in half.
         const edge = Math.min(1, fadeTop ? (cy / lh) * 1.2 : 1, fadeBot ? ((ih - cy) / lh) * 1.2 : 1);
         if (edge <= 0.02) continue;
         tctx.globalAlpha = clamp(edge, 0, 1);
-        // Arabic and Hebrew: the line is drawn whole, right-aligned, so letters join and run right to left (letter
-        // by letter on the grid they came out disjoined and backwards, #69). It drops per-letter styling there.
+        // Arabic/Hebrew RTL and complex shaped Indic scripts (e.g. Tamil): render shaped text intact so vowel signs & ligatures join.
         if (R.rtl(line.s)) {
           const n = Math.min(line.s.length, shown - line.start);
           if (n > 0) {
@@ -738,6 +747,19 @@
             tctx.fillStyle = ink; tctx.direction = 'rtl'; tctx.textAlign = 'right';
             tctx.fillText(line.s.slice(0, n).trimEnd(), iw, cy, iw);
             tctx.direction = 'ltr'; tctx.textAlign = 'left';
+          }
+          continue;
+        }
+        if (COMPLEX_SCRIPT.test(line.s)) {
+          let n = Math.min(line.s.length, shown - line.start);
+          while (n < line.s.length && /\p{M}/u.test(line.s[n])) n++;
+          if (n > 0) {
+            const lf = fontFor(0);
+            if (curFont !== lf) { curFont = lf; tctx.font = lf; }
+            const freshTint = k.look === 'tars' ? '#ffcf70' : k.look === 'hal' ? '#fca5a5' : k.look === 'chitti' ? '#7dd3fc' : ink;
+            const tailAge = ph ? 9 : now - (bb.at[line.start + n - 1] ?? 0);
+            tctx.fillStyle = tailAge < 0.12 && n < line.s.length ? freshTint : ink;
+            tctx.fillText(line.s.slice(0, n), 0, cy, iw);
           }
           continue;
         }
@@ -757,7 +779,8 @@
           if (f !== curFont) { tctx.font = f; curFont = f; }
           const age = ph ? 9 : now - (bb.at[idx] ?? 0), x = j * cw + (em ? cw * 0.15 : 0), y = cy;
           const marked = md && st & (md.CODE | md.LINK);
-          tctx.fillStyle = age < 0.12 ? '#ffffff' : marked ? accent : ink;
+          const freshTint = k.look === 'tars' ? '#ffcf70' : k.look === 'hal' ? '#fca5a5' : k.look === 'chitti' ? '#7dd3fc' : '#ffffff';
+          tctx.fillStyle = age < 0.12 ? freshTint : marked ? accent : ink;
           tctx.fillText(ch, x, y);
           if (md && st & md.LINK) tctx.fillRect(x, cy + lh * 0.36, cw, Math.max(1, t * 0.4));
           if (em) j += em.n - 1;
@@ -1252,6 +1275,15 @@
               const [x, y] = pickSpot(cx, cy, m.x, m.y);
               k.stopAct?.(); setStation(x, y); m.goTo(x, y);
               station.moving = true; station.flee = 0; k.S('hop'); k.sq.kick(4);
+            }
+            // Custom patrol movement around an idle cursor for TARS (Interstellar perimeter walk) & CHITTI (strut + gun aim / swarm).
+            if ((k.look === 'tars' || k.look === 'chitti') && !b && !tool && !station.moving && now > (station.patrolAt ?? 0)) {
+              station.patrolAt = now + (k.look === 'tars' ? 2.4 : 2.8);
+              const ang = ((station.patrolIdx = (station.patrolIdx ?? 0) + 1) * 1.15) % (Math.PI * 2);
+              const S = bounds(), rad = k.R * (k.look === 'chitti' ? 3.2 : 2.8);
+              const px = clamp(cx + Math.cos(ang) * rad, S.l + k.R * 1.6, S.r - k.R * 1.6);
+              const py = clamp(cy + Math.sin(ang) * rad * 0.72, S.t + k.R * 1.8, S.b - k.R * 1.6);
+              setStation(px, py); m.goTo(px, py); station.moving = true;
             }
           }
           if (station.moving && Math.hypot(m.x - station.x, m.y - station.y) < k.R * 0.4) { station.moving = station.rush = false; m.mode = 'rest'; m.rest = 0.6; }
